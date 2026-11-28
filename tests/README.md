@@ -78,7 +78,7 @@ with LightGBM's message.
 | Training | default; deep trees; dart; goss; extra trees; no boost from average; linear trees (refused); random forest (refused) |
 | Predict options | default; raw_score; num_iteration; start_iteration + num_iteration; start after the last iteration; 1 thread; pred_leaf; pred_leaf with start_iteration + num_iteration |
 
-13 × 8 × 8 × 8 = 6,656 cases, of which 160 are combinations LightGBM cannot train.
+14 × 8 × 8 × 8 = 7,168 cases, of which 168 are combinations LightGBM cannot train.
 `validate_features` is tested in `test_inputs.py` (it only checks
 DataFrame column names).
 
