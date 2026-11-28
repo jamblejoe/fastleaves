@@ -6,6 +6,16 @@ All notable changes to fastleaves. The format follows
 
 ## [Unreleased]
 
+- Multiclass models (`multiclass` and `multiclassova`) are supported. `predict` returns one
+  column per class, as LightGBM does: probabilities, or raw scores with `raw_score=True`; with
+  `pred_leaf=True` one column per tree, the trees of each iteration together. A model file
+  whose number of trees is not a multiple of the classes predicts with the whole iterations
+  only, as in LightGBM.
+- `fastleaves.from_sklearn` copies multiclass `LGBMClassifier`s too: `predict` returns their
+  class labels and `predict_proba` the probability of each class.
+- Model files with `num_tree_per_iteration` other than `num_class` are refused (LightGBM
+  does not write them).
+
 ## [0.7.0] - 2026-11-28
 
 - Calls with more than 4,096 rows split them evenly among all threads, in blocks of 256 to

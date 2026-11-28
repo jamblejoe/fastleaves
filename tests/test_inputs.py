@@ -64,9 +64,12 @@ def test_unused_features_do_not_count():
     check(model, np.random.default_rng(1).normal(size=(5000, 1000)))
 
 
-def test_no_rows():
-    model = train(*MODEL)
+@pytest.mark.parametrize("objective", ["poisson", "multiclass"])
+def test_no_rows(objective):
+    """A multiclass model too returns no rows as a 1D array, as LightGBM does."""
+    model = train(objective, "with NaN", "default")
     check(model, rows(0))
+    check(model, rows(0), raw_score=True)
     # LightGBM fails here (ZeroDivisionError when it reshapes); fastleaves returns no rows
     leaves = fastleaves.from_lightgbm(model).predict(rows(0), pred_leaf=True)
     assert_bit_identical(leaves, np.zeros((0, model.num_trees()), dtype=np.int32))
@@ -121,12 +124,14 @@ def test_thread_counts(threads, pred_leaf):
 
 
 @PRED_LEAF
+@pytest.mark.parametrize("objective", ["poisson", "multiclass"])
 @pytest.mark.parametrize("threads", [2, 3, 64])
 @pytest.mark.parametrize("n", [4097, 8191, 8193, 20_000])
-def test_rows_split_among_threads(n, threads, pred_leaf):
+def test_rows_split_among_threads(n, threads, objective, pred_leaf):
     """More than 4,096 rows are split into equal blocks, a multiple of the thread count, of 256
-    to 4,096 rows (on 64 threads: blocks of 256 rows and a last one of a single row)."""
-    check(train(*MODEL), rows(n), num_threads=threads, pred_leaf=pred_leaf)
+    to 4,096 rows (on 64 threads: blocks of 256 rows and a last one of a single row). A
+    multiclass model has 3 outputs per row, and 3 leaf indices per iteration."""
+    check(train(objective, "with NaN", "default"), rows(n), num_threads=threads, pred_leaf=pred_leaf)
 
 
 def test_concurrent_calls():

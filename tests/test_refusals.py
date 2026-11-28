@@ -75,7 +75,6 @@ MODELS = {
     "missing types None and NaN on one feature": lambda: continued_model("NaN"),
     "missing types None and Zero on one feature": lambda: continued_model("Zero"),
     "numerical and categorical splits on one feature": lambda: continued_model("categorical"),
-    "multiclass": lambda: train("multiclass", "numeric", "default"),
     "random forest mode": lambda: train("regression", "numeric", "random forest"),
     "linear trees": lambda: train("regression", "numeric", "linear trees"),
     "model file version 3": old_version_model,
@@ -98,10 +97,11 @@ def cross_entropy_lambda_model():
     return lightgbm.train({"verbose": -1, "objective": "cross_entropy_lambda"}, lightgbm.Dataset(x, rng.random(1000)), 5)
 
 
-def long_sigmoid_model():
-    """A binary model whose sigmoid has 23 digits after the decimal point, one more than supported."""
-    text = train("binary", "numeric", "default").model_to_string()
-    text = text.replace("objective=binary sigmoid:1\n", "objective=binary sigmoid:1.23456789012345678901234\n")
+def long_sigmoid_model(objective):
+    """A model whose sigmoid has 23 digits after the decimal point, one more than supported."""
+    text = train(objective, "numeric", "default").model_to_string()
+    assert text.count(" sigmoid:1\n") == 1
+    text = text.replace(" sigmoid:1\n", " sigmoid:1.23456789012345678901234\n")
     lightgbm.Booster(model_str=text)  # LightGBM loads it
     return fastleaves.Booster(model_str=text)
 
@@ -109,7 +109,8 @@ def long_sigmoid_model():
 OUTPUTS = {
     "sqrt regression": lambda: fastleaves.from_lightgbm(train("sqrt regression", "numeric", "default")),
     "cross_entropy_lambda": lambda: fastleaves.from_lightgbm(cross_entropy_lambda_model()),
-    "binary sigmoid with more than 22 digits after the decimal point": long_sigmoid_model,
+    "binary sigmoid with more than 22 digits after the decimal point": lambda: long_sigmoid_model("binary"),
+    "multiclassova sigmoid with more than 22 digits after the decimal point": lambda: long_sigmoid_model("multiclassova"),
 }
 
 

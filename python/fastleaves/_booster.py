@@ -53,8 +53,9 @@ class Booster:
         validate_features=False,
         num_threads=0,
     ):
-        """Same arguments and results as `lightgbm.Booster.predict`: float64 predictions, or
-        with `pred_leaf=True` an int32 matrix of leaf indices, one column per tree.
+        """Same arguments and results as `lightgbm.Booster.predict`: float64 predictions (a
+        column per class for multiclass models), or with `pred_leaf=True` an int32 matrix of
+        leaf indices, one column per tree.
 
         `data` is a 2D numpy array, list of lists or pandas DataFrame. `validate_features`
         checks a DataFrame's column names against the model's. `num_threads` <= 0 uses all
@@ -66,16 +67,18 @@ class Booster:
             self._validate_features(data)
         if num_iteration is None:  # as LightGBM
             num_iteration = self.best_iteration if start_iteration <= 0 else -1
-        n = self._model.num_trees  # one tree per iteration
+        k = self._model.num_class  # trees per iteration
+        n = self._model.num_trees // k  # iterations, as LightGBM: trees left over are not used
         start = min(max(start_iteration, 0), n)
         count = n - start if num_iteration <= 0 else min(num_iteration, n - start)
         x = _to_float64(data, self.pandas_categorical)
         threads = max(int(num_threads), 0)
         if pred_leaf:
-            out = np.empty((len(x), count), dtype=np.int32)
-            self._model.predict_leaf(x, out, start, start + count, threads)
+            out = np.empty((len(x), count * k), dtype=np.int32)
+            self._model.predict_leaf(x, out, start * k, (start + count) * k, threads)
         else:
-            out = np.empty(len(x), dtype=np.float64)
+            # a column per class, as LightGBM; it returns no rows as a 1D array
+            out = np.empty((len(x), k) if k > 1 and len(x) else len(x), dtype=np.float64)
             self._model.predict(x, out, start, start + count, bool(raw_score), threads)
         return out
 
