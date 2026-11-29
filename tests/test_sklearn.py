@@ -9,7 +9,7 @@ import pytest
 from sklearn.exceptions import NotFittedError
 
 import fastleaves
-from cases import assert_bit_identical
+from rows import assert_bit_identical
 
 
 def frame(n, seed):

@@ -8,7 +8,8 @@ import pytest
 import scipy.sparse
 
 import fastleaves
-from cases import chain_model, split_categories, split_thresholds, thresholds_model, train
+from models import chain_model, thresholds_model, train
+from rows import split_categories, split_thresholds
 
 UnsupportedError = fastleaves.UnsupportedError
 

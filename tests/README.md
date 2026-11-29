@@ -18,7 +18,7 @@ runs it in one process, which is easier to debug and is how CI runs it on Intel'
 unless it is already set, so the workers' LightGBM thread pools do not compete for the cores;
 LightGBM's predictions do not depend on its thread count, and tests that pass `num_threads`
 still set it. Each worker trains a model when it first needs it and caches it with its test
-rows (`functools.cache` in `cases.py`).
+rows (`functools.cache` in `models.py`).
 
 CI runs the tests on Linux and Windows. GitHub's runners may lack AVX-512, so CI also runs the fast kernel on Intel's emulator (SDE,
 installed by `petarpetrovt/setup-sde`): the kernel tests on every push, the whole suite nightly
@@ -51,16 +51,17 @@ python tests/mutants.py mutants.out/outcomes.json
 
 | File | What it checks |
 |---|---|
-| `test_parity.py` | The parity matrix: objective × dataset × training × predict options. |
+| `test_parity.py` | The parity matrix: trained models (objective × dataset × training) and 200 random model files, each × predict options. |
 | `test_inputs.py` | Input forms (dtypes, layouts, lists, DataFrames, pandas categories), scipy sparse inputs (CSR, CSC, COO, `csr_array`, float32, int64 indices; stored zeros and values within ±1e-35; duplicate entries; unsorted CSR; CSR and CSC not copied; chunks of 1 to 5,000 rows; no rows), `reg_sqrt` with every regression objective, models from continued training on different data (splits of two missing types or kinds on one feature), 255 categories on one feature (every category and unseen ones), 254 thresholds on one feature next to 255 categories (each missing-value mode, every threshold and its neighbors), the largest tree (32,768 leaves: a chain 32,767 levels deep and a complete tree, loaded on a 256 KB stack), `binary` sigmoids in the model file (including ones LightGBM's number parser reads one double off, and 22 digits after the decimal point), batch sizes (also with 100 features), no rows (also multiclass), models with many unused features, thread counts (also with `pred_leaf`), rows split among threads (row counts around block boundaries on 2, 3 and 64 threads, also multiclass), calls from several Python threads at once, model files (with `num_feature`, `num_trees`, `feature_name`; non-ASCII feature names), `isa()`, early stopping, `validate_features`, generated rows (hypothesis). |
 | `test_refusals.py` | One test for each refusal in the scope table. |
-| `test_random_models.py` | 200 model files with random trees, written directly instead of trained (see below). |
-| `cases.py` | The datasets, objectives, training settings, test rows and hand-written model files (a chain, a complete tree) the tests share. |
+| `models.py` | The models the tests share, each with its test rows: trained on the matrix's datasets (objectives, datasets, training settings), at the limits (254 thresholds, continued training), and model files written directly (a chain, a complete tree, random trees). |
+| `rows.py` | What the tests predict on and how they compare: edge values, the splits of a model read from its file, edge and random rows, `assert_bit_identical`. |
 | `mutants.py`, `mutants-survivors.txt` | Not tests: the second stage of the nightly mutation test, and the mutants no test can catch (see above). |
 
 ## The parity matrix
 
-Each test trains a small LightGBM model (1,000 rows, 20 trees, cached). It then predicts
+The matrix has two kinds of model, each with every predict option: trained models and
+random model files (see below). For a trained model, each test trains a small LightGBM model (1,000 rows, 20 trees, cached). It then predicts
 on 1,000 unseen rows plus edge rows. In an edge row, one feature takes one of: NaN, ±inf,
 ±0, values around LightGBM's zero threshold (±1e-35f), categories −1 to 33, 199, 200 and
 254 to 256 and fractions of them, huge values, **every split threshold of the model along with the next double
@@ -77,7 +78,8 @@ with LightGBM's message.
 | Training | default; deep trees; dart; goss; extra trees; no boost from average; random forest; linear trees (refused) |
 | Predict options | default; raw_score; num_iteration; start_iteration + num_iteration; start after the last iteration; 1 thread; pred_leaf; pred_leaf with start_iteration + num_iteration |
 
-14 × 8 × 8 × 8 = 7,168 cases, of which 168 are combinations LightGBM cannot train.
+14 × 8 × 8 × 8 = 7,168 trained cases, of which 168 are combinations LightGBM cannot train,
+and 200 × 10 = 2,000 random-model cases (the 8 predict options and 2 random iteration ranges).
 `validate_features` is tested in `test_inputs.py` (it only checks
 DataFrame column names).
 
@@ -96,7 +98,7 @@ To be added to the matrix as features land or as more coverage is wanted.
 
 ## Random model files
 
-Trained models only have the shapes training produces. `random_model` in `test_random_models.py` writes
+Trained models only have the shapes training produces. `random_model` in `models.py` writes
 model files directly: 1 to 300 columns with up to 256 used, numerical features with up to
 254 thresholds (edge values among them) and any missing type, categorical features with up
 to 255 categories (IDs below 40, 256 or 30,000), 1 to 59 trees of 1 to 1,023 leaves, some
@@ -104,6 +106,7 @@ nearly chains, mixed `default_left`, leaf values of magnitude 1e-6 to 1e6 and ±
 `multiclass` or `multiclassova` with 2, 3 or 7 classes, some with trees after the last whole
 iteration (LightGBM does not use them). LightGBM loads the
 same file. Each model predicts 5,000 rows (more than one block), most values edge values of
-their feature, with default options, `raw_score`, `pred_leaf` and a random iteration range (up to one more
-iteration than the model has).
-Every model is within the scope table, so a refusal fails the test. The seed is the test ID.
+their feature, with every predict option of the matrix and a random iteration range drawn from
+the seed (up to one more iteration than the model has), with and without `pred_leaf`.
+Every model is within the scope table, so a refusal fails the test. The seed is in the test ID
+(`test_parity[random 17-pred_leaf]`).
