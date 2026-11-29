@@ -325,3 +325,15 @@ def test_generated_rows(objective, dataset, training, data):
     columns = [st.sampled_from(values) | st.floats() for values in edge_values(model)]
     x = data.draw(st.lists(st.tuples(*columns), min_size=1, max_size=40))
     check(model, np.array(x, dtype=np.float64))
+
+
+@pytest.mark.parametrize("objective", ["regression", "regression_l1", "huber", "fair", "quantile", "mape"])
+def test_reg_sqrt(objective):
+    """`reg_sqrt` trains on sign(y) * sqrt(|y|), and the outputs are squared back, keeping the
+    sign. LightGBM ignores it for huber."""
+    x = rows(1000)
+    y = 3 * np.nan_to_num(x[:, 0]) + np.random.default_rng(4).normal(size=1000)  # negative and positive
+    model = lightgbm.train({"verbose": -1, "objective": objective, "reg_sqrt": True}, lightgbm.Dataset(x, y), 20)
+    x = np.vstack([rows(1000), edge_rows(model, x[0])])
+    for options in [{}, {"raw_score": True}, {"start_iteration": 3, "num_iteration": 7}]:
+        check(model, x, **options)

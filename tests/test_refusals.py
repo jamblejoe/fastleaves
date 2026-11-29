@@ -107,7 +107,6 @@ def long_sigmoid_model():
 
 
 OUTPUTS = {
-    "sqrt regression": lambda: fastleaves.from_lightgbm(train("sqrt regression", "numeric", "default")),
     "cross_entropy_lambda": lambda: fastleaves.from_lightgbm(cross_entropy_lambda_model()),
     "binary sigmoid with more than 22 digits after the decimal point": long_sigmoid_model,
 }
