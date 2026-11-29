@@ -99,10 +99,23 @@ def test_unsupported_output_needs_raw_score(objective):
     booster.predict(x, raw_score=True)
 
 
-def test_unsupported_option():
-    booster = fastleaves.from_lightgbm(train("regression", "numeric", "default"))
-    with pytest.raises(UnsupportedError):
-        booster.predict(np.zeros((3, 6)), pred_contrib=True)
+# options of LightGBM's predict that fastleaves does not support (num_threads under another name too)
+OPTIONS = {"pred_contrib": True, "pred_early_stop": True, "predict_disable_shape_check": True, "n_jobs": 2}
+
+
+@pytest.mark.parametrize("option", OPTIONS)
+def test_unsupported_option(option):
+    model = train("binary", "numeric", "default")
+    options = {option: OPTIONS[option]}
+    model.predict(np.zeros((3, 6)), **options)  # LightGBM takes it
+    sklearn = lightgbm.LGBMClassifier(n_estimators=2, verbose=-1).fit(np.eye(6), [0, 1] * 3)
+    for method in [
+        fastleaves.from_lightgbm(model).predict,
+        fastleaves.from_sklearn(sklearn).predict,
+        fastleaves.from_sklearn(sklearn).predict_proba,
+    ]:
+        with pytest.raises(UnsupportedError, match=f"not supported: .*{option}"):
+            method(np.zeros((3, 6)), **options)
 
 
 BAD_INPUTS = {

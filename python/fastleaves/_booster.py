@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from ._core import Model as _Model
-from ._core import sparse_rows as _sparse_rows
 from ._core import UnsupportedError
+from ._core import sparse_rows as _sparse_rows
 
 # values per dense chunk of a sparse input (256 MB of float64), to bound memory; not tuned
 _SPARSE_CHUNK = 1 << 25
@@ -56,6 +56,7 @@ class Booster:
         pred_contrib=False,
         validate_features=False,
         num_threads=0,
+        **kwargs,
     ):
         """Same arguments and results as `lightgbm.Booster.predict`: float64 predictions (a
         column per class for multiclass models), or with `pred_leaf=True` an int32 matrix of
@@ -64,22 +65,20 @@ class Booster:
         `data` is a 2D numpy array, list of lists, pandas DataFrame or scipy sparse matrix
         (converted to dense rows a chunk at a time). `validate_features`
         checks a DataFrame's column names against the model's. `num_threads` <= 0 uses all
-        cores.
+        cores. Other options of LightGBM (`pred_early_stop`, ...) raise `UnsupportedError`.
         """
         if pred_contrib:
             raise UnsupportedError("not supported: pred_contrib=True")
+        if kwargs:
+            raise UnsupportedError(f"not supported: predict options {', '.join(kwargs)}")
         if validate_features and _is_dataframe(data):
             self._validate_features(data)
-        if num_iteration is None:  # as LightGBM
-            num_iteration = self.best_iteration if start_iteration <= 0 else -1
+        start, end = self._iterations(start_iteration, num_iteration)
         k = self._model.num_class  # trees per iteration
-        n = self._model.num_trees // k  # iterations, as LightGBM: trees left over are not used
-        start = min(max(start_iteration, 0), n)
-        count = n - start if num_iteration <= 0 else min(num_iteration, n - start)
         rows, chunks, small_as_zero = _chunks(data, self.pandas_categorical)
         threads = max(int(num_threads), 0)
         if pred_leaf:
-            out = np.empty((rows, count * k), dtype=np.int32)
+            out = np.empty((rows, (end - start) * k), dtype=np.int32)
         else:
             # a column per class, as LightGBM; it returns no rows as a 1D array
             out = np.empty((rows, k) if k > 1 and rows else rows, dtype=np.float64)
@@ -87,11 +86,19 @@ class Booster:
         for x in chunks:
             part = out[at : at + len(x)]
             if pred_leaf:
-                self._model.predict_leaf(x, small_as_zero, part, start * k, (start + count) * k, threads)
+                self._model.predict_leaf(x, small_as_zero, part, start * k, end * k, threads)
             else:
-                self._model.predict(x, small_as_zero, part, start, start + count, bool(raw_score), threads)
+                self._model.predict(x, small_as_zero, part, start, end, bool(raw_score), threads)
             at += len(x)
         return out
+
+    def _iterations(self, start_iteration, num_iteration):
+        """The iterations `start..end` that `predict` uses, chosen as LightGBM chooses them."""
+        if num_iteration is None:
+            num_iteration = self.best_iteration if start_iteration <= 0 else -1
+        n = self._model.num_trees // self._model.num_class  # trees left over are not used
+        start = min(max(start_iteration, 0), n)
+        return start, n if num_iteration <= 0 else min(start + num_iteration, n)
 
     def _validate_features(self, df):
         """LightGBM's `ValidateFeatureNames`, with its messages."""
@@ -103,6 +110,7 @@ class Booster:
         for i, (e, name) in enumerate(zip(expected, names)):
             if e != name:
                 raise ValueError(f"Expected '{e}' at position {i} but found '{name}'")
+
 
 def from_lightgbm(booster):
     """Copy of a `lightgbm.Booster`."""
@@ -199,4 +207,13 @@ def _from_pandas(df, pandas_categorical):
     if cat_cols:
         df[cat_cols] = df[cat_cols].apply(lambda c: c.cat.codes).replace({-1: np.nan})
     dtype = np.result_type(*[t.type for t in df.dtypes], np.float32)
+    bad = [f"{c}: {t}" for c, t in df.dtypes.items() if not _is_number(t.type)]
+    if bad:
+        raise ValueError(f"pandas dtypes must be int, float or bool.\nFields with bad pandas dtypes: {', '.join(bad)}")
     return df.to_numpy(dtype=dtype)
+
+
+def _is_number(t):
+    """Whether LightGBM reads a DataFrame column of numpy type `t` (`_is_allowed_numpy_dtype`)."""
+    float128 = getattr(np, "float128", type(None))
+    return issubclass(t, (np.integer, np.floating, np.bool_)) and not issubclass(t, (np.timedelta64, float128))

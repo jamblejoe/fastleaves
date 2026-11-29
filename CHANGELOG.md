@@ -25,6 +25,12 @@ All notable changes to fastleaves. The format follows
   to CSR. To bound memory, they are expanded to dense rows about 256 MB at a time. Values
   within ±1e-35 and duplicate entries read as in LightGBM. CSC matrices with unsorted indices
   are refused. scipy is not a dependency.
+- Fixed: a pandas DataFrame with columns that are neither numbers nor pandas categories (strings,
+  `object`, datetimes, timedeltas) was predicted on; LightGBM refuses it, and fastleaves now raises
+  LightGBM's error too.
+- Options of LightGBM's `predict` that fastleaves does not support (`pred_early_stop`,
+  `predict_disable_shape_check`, `n_jobs`, ...) raise `UnsupportedError`, as the scope table says,
+  instead of a `TypeError`.
 
 ## [0.7.1] - 2026-11-29
 

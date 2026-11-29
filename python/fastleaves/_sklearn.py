@@ -34,6 +34,7 @@ class Estimator(Booster):
         pred_contrib=False,
         validate_features=False,
         num_threads=0,
+        **kwargs,
     ):
         return super().predict(
             X,
@@ -44,6 +45,7 @@ class Estimator(Booster):
             pred_contrib=pred_contrib,
             validate_features=validate_features,
             num_threads=num_threads,
+            **kwargs,
         )
 
 
@@ -66,9 +68,11 @@ class Classifier(Estimator):
         pred_contrib=False,
         validate_features=False,
         num_threads=0,
+        **kwargs,
     ):
         proba = self.predict_proba(
-            X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib, validate_features, num_threads
+            X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib, validate_features, num_threads,
+            **kwargs,
         )
         if raw_score or pred_leaf:
             return proba
@@ -84,9 +88,11 @@ class Classifier(Estimator):
         pred_contrib=False,
         validate_features=False,
         num_threads=0,
+        **kwargs,
     ):
         p = super().predict(
-            X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib, validate_features, num_threads
+            X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib, validate_features, num_threads,
+            **kwargs,
         )
         if raw_score or pred_leaf or len(self.classes_) > 2:
             return p
