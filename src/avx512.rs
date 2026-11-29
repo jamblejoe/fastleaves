@@ -1,4 +1,4 @@
-//! AVX-512 kernel. Besides the input-buffer read in `python.rs`, the only `unsafe` code. Gives
+//! AVX-512 kernel. Besides the Python buffer access in `python.rs`, the only `unsafe` code. Gives
 //! the same leaves as `leaf_scalar`.
 //!
 //! Each lane walks one row through the tree, 16 lanes per vector, without branches.
