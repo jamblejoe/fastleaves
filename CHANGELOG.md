@@ -6,12 +6,6 @@ All notable changes to fastleaves. The format follows
 
 ## [Unreleased]
 
-- Fixed: `regression_l1`, `fair`, `quantile` and `mape` models trained with `reg_sqrt=True`
-  predicted raw scores instead of LightGBM's squared outputs, without an error (since 0.1.0).
-  Their predictions, and those of `regression` with `reg_sqrt=True` (raw scores only before),
-  are now LightGBM's: `sign(x) * x * x` of the raw score. `raw_score=True` and
-  `pred_leaf=True` were not affected.
-
 - Multiclass models (`multiclass` and `multiclassova`) are supported. `predict` returns one
   column per class, as LightGBM does: probabilities, or raw scores with `raw_score=True`; with
   `pred_leaf=True` one column per tree, the trees of each iteration together. A model file
@@ -21,6 +15,14 @@ All notable changes to fastleaves. The format follows
   class labels and `predict_proba` the probability of each class.
 - Model files with `num_tree_per_iteration` other than `num_class` are refused (LightGBM
   does not write them).
+
+## [0.7.1] - 2026-11-29
+
+- Fixed: `regression_l1`, `fair`, `quantile` and `mape` models trained with `reg_sqrt=True`
+  predicted raw scores instead of LightGBM's squared outputs, without an error (since 0.1.0).
+  Their predictions, and those of `regression` with `reg_sqrt=True` (raw scores only before),
+  are now LightGBM's: `sign(x) * x * x` of the raw score. `raw_score=True` and
+  `pred_leaf=True` were not affected.
 
 ## [0.7.0] - 2026-11-28
 
