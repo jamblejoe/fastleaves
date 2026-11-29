@@ -12,9 +12,14 @@ use std::str::FromStr;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Output {
     Identity,
+    /// `sign(x) * x * x`, for regression objectives trained with `reg_sqrt`.
+    SignedSquare,
     Exp,
-    /// `1 / (1 + exp(-sigmoid * score))`, for `binary` and `cross_entropy` (sigmoid 1).
+    /// `1 / (1 + exp(-sigmoid * score))`, for `binary`.
     Sigmoid(f64),
+    /// `1 / (1 + exp(-score))`, for `cross_entropy`. As LightGBM, it negates the score instead of
+    /// multiplying it by -1, which gives the other sign to a NaN score (random forest without trees).
+    Logistic,
 }
 
 pub struct Model {
@@ -22,6 +27,8 @@ pub struct Model {
     pub feature_names: Vec<String>,
     /// The output transformation, or why it is not supported (then only raw scores are).
     pub output: Result<Output, Error>,
+    /// Random-forest mode: predictions (not raw scores) are the mean of the trees, not their sum.
+    pub average: bool,
 }
 
 impl Model {
@@ -37,9 +44,6 @@ impl Model {
         if get("num_class")? != "1" || get("num_tree_per_iteration")? != "1" {
             return Err(Error::unsupported("multiclass models"));
         }
-        if header.contains_key("average_output") {
-            return Err(Error::unsupported("random forest mode (average_output)"));
-        }
         let n_features = number::<usize>(get("max_feature_idx")?)? + 1;
         let feature_names = get("feature_names")?.split(' ').map(String::from).collect();
         let objective = header.get("objective").copied().unwrap_or("none");
@@ -54,24 +58,36 @@ impl Model {
                 trees.push(parse_tree(block)?);
             }
         }
-        Ok(Model { forest: Forest::new(n_features, &trees)?, feature_names, output })
+        let average = header.contains_key("average_output");
+        Ok(Model { forest: Forest::new(n_features, &trees)?, feature_names, output, average })
     }
 
-    /// Predictions for the row-major matrix `x` from `trees`, or raw scores if `raw_score`.
+    /// Predictions for the row-major matrix `x` from `trees`, or raw scores if `raw_score`; values
+    /// within ±1e-35 read as 0 if `small_as_zero` (see `Forest::predict_raw`).
     /// Fails before any work if the output transformation is not supported and `raw_score` is false.
     pub fn predict(
         &self,
         x: &[f64],
+        small_as_zero: bool,
         out: &mut [f64],
         trees: Range<usize>,
         raw_score: bool,
     ) -> Result<(), Error> {
         let output = if raw_score { Output::Identity } else { self.output.clone()? };
-        self.forest.predict_raw(x, out, trees);
+        let n_trees = trees.len() as f64;
+        self.forest.predict_raw(x, small_as_zero, out, trees);
+        if self.average && !raw_score {
+            out.iter_mut().for_each(|v| *v /= n_trees); // as LightGBM: 0 / 0 without trees
+        }
         match output {
             Output::Identity => {}
+            Output::SignedSquare => out.iter_mut().for_each(|v| {
+                let sign = (*v > 0.0) as i32 - (*v < 0.0) as i32; // LightGBM's `Common::Sign`
+                *v = f64::from(sign) * *v * *v
+            }),
             Output::Exp => out.iter_mut().for_each(|v| *v = v.exp()),
             Output::Sigmoid(s) => out.iter_mut().for_each(|v| *v = 1.0 / (1.0 + (-s * *v).exp())),
+            Output::Logistic => out.iter_mut().for_each(|v| *v = 1.0 / (1.0 + (-*v).exp())),
         }
         Ok(())
     }
@@ -80,10 +96,13 @@ impl Model {
 fn output(objective: &str) -> Result<Output, Error> {
     let mut words = objective.split(' ');
     match words.next().unwrap_or("") {
-        "regression" if words.any(|w| w == "sqrt") => Err(Error::unsupported("output of sqrt regression")),
+        // LightGBM writes `sqrt` after these names for `reg_sqrt`; huber and poisson to tweedie ignore it
+        "regression" | "regression_l1" | "fair" | "quantile" | "mape" if words.any(|w| w == "sqrt") => {
+            Ok(Output::SignedSquare)
+        }
         "regression" | "regression_l1" | "huber" | "fair" | "quantile" | "mape" => Ok(Output::Identity),
         "poisson" | "gamma" | "tweedie" => Ok(Output::Exp),
-        "cross_entropy" => Ok(Output::Sigmoid(1.0)),
+        "cross_entropy" => Ok(Output::Logistic),
         "binary" => match words.find_map(|w| w.strip_prefix("sigmoid:")).map(lightgbm_atof) {
             Some(None) => Err(Error::unsupported(format!(
                 "output of a sigmoid with more than {MAX_FRACTION_DIGITS} digits after the decimal point"
@@ -312,7 +331,7 @@ shrinkage=1";
 
     fn predict(m: &Model, x: &[f64], raw_score: bool) -> Vec<f64> {
         let mut out = vec![0.0; x.len() / 2];
-        m.predict(x, &mut out, 0..m.forest.n_trees(), raw_score).unwrap();
+        m.predict(x, true, &mut out, 0..m.forest.n_trees(), raw_score).unwrap();
         out
     }
 
@@ -326,7 +345,7 @@ shrinkage=1";
         assert_eq!(predict(&m, &x, true), [1.0, 2.0, 3.0, 1.0]);
         assert_eq!(predict(&m, &x, false), [1f64.exp(), 2f64.exp(), 3f64.exp(), 1f64.exp()]);
         let mut leaf = vec![-1; 4];
-        m.forest.predict_leaf(&x, &mut leaf, 0..1);
+        m.forest.predict_leaf(&x, true, &mut leaf, 0..1);
         assert_eq!(leaf, [0, 1, 2, 0]); // LightGBM's leaf numbers, not the packed order
     }
 
@@ -337,7 +356,7 @@ shrinkage=1";
         let m = Model::parse(&model(&[single, TREE])).unwrap();
         assert_eq!(predict(&m, &[0.7, 0.0], true), [3.25]);
         let mut leaf = vec![-1; 2];
-        m.forest.predict_leaf(&[0.7, 0.0], &mut leaf, 0..2);
+        m.forest.predict_leaf(&[0.7, 0.0], true, &mut leaf, 0..2);
         assert_eq!(leaf, [0, 2]);
         let empty = Model::parse(&format!("{HEADER}\nend of trees\n")).unwrap();
         assert_eq!(predict(&empty, &[0.7, 0.0], true), [0.0]);
@@ -363,8 +382,14 @@ shrinkage=1";
             ("binary sigmoid:0.5", Some(Output::Sigmoid(0.5))),
             ("binary sigmoid:0.1234567890123456789012", Some(Output::Sigmoid(0.12345678901234568))),
             ("binary sigmoid:0.12345678901234567890123", None),
-            ("cross_entropy", Some(Output::Sigmoid(1.0))),
-            ("regression sqrt", None),
+            ("cross_entropy", Some(Output::Logistic)),
+            ("regression sqrt", Some(Output::SignedSquare)),
+            ("regression_l1 sqrt", Some(Output::SignedSquare)),
+            ("fair fair_c:1 sqrt", Some(Output::SignedSquare)),
+            ("quantile alpha:0.8 sqrt", Some(Output::SignedSquare)),
+            ("mape sqrt", Some(Output::SignedSquare)),
+            ("huber sqrt", Some(Output::Identity)),
+            ("poisson sqrt", Some(Output::Exp)),
             ("cross_entropy_lambda", None),
             ("lambdarank", None),
             ("none", None),
@@ -372,6 +397,35 @@ shrinkage=1";
         for (objective, expected) in cases {
             assert_eq!(output(objective).ok(), expected, "{objective}");
         }
+    }
+
+    #[test]
+    fn signed_square_output() {
+        let tree = set(TREE, "leaf_value", Some("-1.5 2 0"));
+        let m = Model::parse(&set(&model(&[&tree, &tree]), "objective", Some("regression_l1 sqrt"))).unwrap();
+        let x = [0.2, 1.0, 0.2, 2.0, 0.7, 1.0];
+        assert_eq!(predict(&m, &x, true), [-3.0, 4.0, 0.0]);
+        assert_eq!(predict(&m, &x, false), [-9.0, 16.0, 0.0]);
+    }
+
+    #[test]
+    fn random_forest_averages_predictions_not_raw_scores() {
+        let tree = set(TREE, "leaf_value", Some("1 2 4"));
+        let text = model(&[&tree, &tree, &set(TREE, "leaf_value", Some("0 0 0"))]);
+        let text =
+            set(&text, "objective", Some("regression")).replace("tree_sizes", "average_output\ntree_sizes");
+        let m = Model::parse(&text).unwrap();
+        assert!(m.average);
+        let x = [0.2, 1.0, 0.2, 2.0, 0.7, 1.0];
+        assert_eq!(predict(&m, &x, true), [2.0, 4.0, 8.0]);
+        assert_eq!(predict(&m, &x, false), [2.0 / 3.0, 4.0 / 3.0, 8.0 / 3.0]);
+        let mut out = vec![0.0; 3];
+        m.predict(&x, true, &mut out, 0..2, false).unwrap();
+        assert_eq!(out, [1.0, 2.0, 4.0]);
+        m.predict(&x, true, &mut out, 1..1, false).unwrap(); // no trees: 0 / 0, as LightGBM
+        assert!(out.iter().all(|v| v.is_nan()));
+        m.predict(&x, true, &mut out, 1..1, true).unwrap();
+        assert_eq!(out, [0.0; 3]);
     }
 
     #[test]
@@ -399,7 +453,6 @@ shrinkage=1";
         let cases = [
             ("version 3", set(&model(&[TREE]), "version", Some("v3"))),
             ("multiclass", set(&model(&[TREE]), "num_class", Some("3"))),
-            ("random forest", model(&[TREE]).replace("tree_sizes", "average_output\ntree_sizes")),
             ("linear tree", model(&[&set(TREE, "is_linear", Some("1"))])),
             (
                 "256 categories on one feature",

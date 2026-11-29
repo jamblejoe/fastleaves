@@ -10,6 +10,9 @@ import numpy as np
 from ._core import Model as _Model
 from ._core import UnsupportedError
 
+# values per dense chunk of a sparse input (256 MB of float64)
+_SPARSE_CHUNK = 1 << 25
+
 
 class Booster:
     """A LightGBM model for prediction, from a model file or string as `lightgbm.Booster`
@@ -56,7 +59,8 @@ class Booster:
         """Same arguments and results as `lightgbm.Booster.predict`: float64 predictions, or
         with `pred_leaf=True` an int32 matrix of leaf indices, one column per tree.
 
-        `data` is a 2D numpy array, list of lists or pandas DataFrame. `validate_features`
+        `data` is a 2D numpy array, list of lists, pandas DataFrame or scipy sparse matrix
+        (converted to dense rows a chunk at a time). `validate_features`
         checks a DataFrame's column names against the model's. `num_threads` <= 0 uses all
         cores.
         """
@@ -69,14 +73,17 @@ class Booster:
         n = self._model.num_trees  # one tree per iteration
         start = min(max(start_iteration, 0), n)
         count = n - start if num_iteration <= 0 else min(num_iteration, n - start)
-        x = _to_float64(data, self.pandas_categorical)
+        rows, chunks, small_as_zero = _chunks(data, self.pandas_categorical)
         threads = max(int(num_threads), 0)
-        if pred_leaf:
-            out = np.empty((len(x), count), dtype=np.int32)
-            self._model.predict_leaf(x, out, start, start + count, threads)
-        else:
-            out = np.empty(len(x), dtype=np.float64)
-            self._model.predict(x, out, start, start + count, bool(raw_score), threads)
+        out = np.empty((rows, count), dtype=np.int32) if pred_leaf else np.empty(rows, dtype=np.float64)
+        at = 0
+        for x in chunks:
+            part = out[at : at + len(x)]
+            if pred_leaf:
+                self._model.predict_leaf(x, small_as_zero, part, start, start + count, threads)
+            else:
+                self._model.predict(x, small_as_zero, part, start, start + count, bool(raw_score), threads)
+            at += len(x)
         return out
 
     def _validate_features(self, df):
@@ -105,6 +112,30 @@ def _pandas_categorical(model_str):
     if not tail.startswith("\npandas_categorical:"):
         return None
     return json.loads(tail.split(":", 1)[1].strip().splitlines()[0])
+
+
+def _chunks(data, pandas_categorical):
+    """The number of rows of `data`; its rows as float64 matrices (`_to_float64`): one, or for a
+    scipy sparse matrix consecutive chunks of at most `_SPARSE_CHUNK` values, at least one; and
+    whether LightGBM reads values within ±1e-35 as 0, as it does except in its CSR path."""
+    if not _is_sparse(data):
+        x = _to_float64(data, pandas_categorical)
+        return len(x), [x], True
+    sp = sys.modules["scipy.sparse"]
+    small_as_zero = isinstance(data, sp.csc_matrix)  # LightGBM reads other sparse inputs as CSR
+    csr = data.tocsr()
+    if csr.dtype not in (np.float32, np.float64):
+        raise TypeError(f"Expected np.float32 or np.float64, met type({csr.dtype})")  # as LightGBM
+    rows, cols = csr.shape
+    step = max(_SPARSE_CHUNK // max(cols, 1), 1)
+    starts = range(0, max(rows, 1), step)
+    return rows, (np.require(csr[i : i + step].toarray(), np.float64, ["C", "A"]) for i in starts), small_as_zero
+
+
+def _is_sparse(data):
+    """Whether `data` is a scipy sparse matrix or array, without importing scipy."""
+    sp = sys.modules.get("scipy.sparse")
+    return sp is not None and sp.issparse(data)
 
 
 def _to_float64(data, pandas_categorical):

@@ -6,6 +6,19 @@ All notable changes to fastleaves. The format follows
 
 ## [Unreleased]
 
+- Fixed: `regression_l1`, `fair`, `quantile` and `mape` models trained with `reg_sqrt=True`
+  predicted raw scores instead of LightGBM's squared outputs, without an error. Their
+  predictions, and those of `regression` with `reg_sqrt=True` (raw scores only before), are now
+  LightGBM's: `sign(x) * x * x` of the raw score.
+- Random-forest models (`boosting="rf"`) are supported: predictions are the mean of the trees,
+  raw scores their sum, as in LightGBM.
+- Models from continued training whose splits on one feature mix kinds (numerical and
+  categorical) or missing-value modes are supported. Such a feature counts twice towards the
+  limit of 256 features used in splits.
+- scipy sparse matrices and arrays (float64 or float32) are accepted as input. They are
+  converted to dense rows about 256 MB at a time; values within ±1e-35 are read as LightGBM
+  reads them from each format. scipy is not a dependency.
+
 ## [0.7.0] - 2026-11-28
 
 - Calls with more than 4,096 rows split them evenly among all threads, in blocks of 256 to

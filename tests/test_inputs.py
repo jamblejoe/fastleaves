@@ -11,20 +11,24 @@ import lightgbm
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import fastleaves
 from cases import (
     DATASETS,
+    input_rows,
     assert_bit_identical,
     chain_model,
     complete_model,
+    continued_model,
     edge_rows,
     edge_values,
     features,
     split_categories,
     split_thresholds,
+    split_kinds,
     splits,
     thresholds_model,
     train,
@@ -62,6 +66,53 @@ def test_unused_features_do_not_count():
     model = lightgbm.train({"verbose": -1}, lightgbm.Dataset(x, x[:, 990:].sum(axis=1)), 5)
     assert (model.feature_importance() > 0).sum() <= 256
     check(model, np.random.default_rng(1).normal(size=(5000, 1000)))
+
+
+SPARSE_FORMATS = {
+    # CSR and CSC LightGBM reads directly, others after converting them to CSR
+    "csr_matrix": scipy.sparse.csr_matrix,
+    "csc_matrix": scipy.sparse.csc_matrix,
+    "coo_matrix": scipy.sparse.coo_matrix,
+    "csr_array": scipy.sparse.csr_array,
+    "float32 csr_matrix": lambda x: scipy.sparse.csr_matrix(x, dtype=np.float32),
+}
+
+
+@PRED_LEAF
+@pytest.mark.parametrize("form", SPARSE_FORMATS)
+@pytest.mark.parametrize("dataset", ["categorical", "zero as missing"])
+def test_sparse_input(dataset, form, pred_leaf):
+    """Unseen rows with half their values zero (not stored) and edge rows (NaN, ±inf,
+    thresholds, categories, ... stored). LightGBM reads stored values within ±1e-35 as 0 from
+    dense and CSC inputs, but not from CSR inputs; missing type Zero counts them as missing in both."""
+    model = train("poisson", dataset, "default")
+    x = input_rows(dataset, model)
+    x[:1000][np.random.default_rng(3).random((1000, x.shape[1])) < 0.5] = 0.0
+    check(model, SPARSE_FORMATS[form](x), pred_leaf=pred_leaf)
+
+
+def test_sparse_input_with_stored_zeros():
+    model = train(*MODEL)
+    x = scipy.sparse.csr_matrix(rows(1000))
+    x.data[::3], x.data[1::3] = 0.0, -0.0
+    x.data[2::9] = float(np.float32(1e-35))  # read as 0
+    check(model, x)
+    check(model, x.astype(np.float32))
+
+
+@PRED_LEAF
+@pytest.mark.parametrize("chunk_rows,n", [(1, 100), (3, 1000), (4096, 20_000), (5000, 20_000)])
+def test_sparse_input_in_chunks(chunk_rows, n, pred_leaf, monkeypatch):
+    """Sparse inputs are predicted a chunk of rows at a time; chunks of more than 4,096 rows
+    are split among threads."""
+    monkeypatch.setattr(fastleaves._booster, "_SPARSE_CHUNK", 6 * chunk_rows)
+    x = rows(n)
+    x[x > 0.5] = 0.0
+    check(train(*MODEL), scipy.sparse.csr_matrix(x), pred_leaf=pred_leaf)
+
+
+def test_sparse_input_without_rows():
+    check(train(*MODEL), scipy.sparse.csr_matrix(rows(0)))
 
 
 def test_no_rows():
@@ -325,3 +376,28 @@ def test_generated_rows(objective, dataset, training, data):
     columns = [st.sampled_from(values) | st.floats() for values in edge_values(model)]
     x = data.draw(st.lists(st.tuples(*columns), min_size=1, max_size=40))
     check(model, np.array(x, dtype=np.float64))
+
+
+@pytest.mark.parametrize("objective", ["regression", "regression_l1", "huber", "fair", "quantile", "mape"])
+def test_reg_sqrt(objective):
+    """`reg_sqrt` trains on sign(y) * sqrt(|y|), and the outputs are squared back, keeping the
+    sign. LightGBM ignores it for huber."""
+    x = rows(1000)
+    y = 3 * np.nan_to_num(x[:, 0]) + np.random.default_rng(4).normal(size=1000)  # negative and positive
+    model = lightgbm.train({"verbose": -1, "objective": objective, "reg_sqrt": True}, lightgbm.Dataset(x, y), 20)
+    x = np.vstack([rows(1000), edge_rows(model, x[0])])
+    for options in [{}, {"raw_score": True}, {"start_iteration": 3, "num_iteration": 7}]:
+        check(model, x, **options)
+
+
+@PRED_LEAF
+@pytest.mark.parametrize("change", ["NaN", "Zero", "categorical"])
+def test_continued_training_on_different_data(change, pred_leaf):
+    """A model trained further on data with NaN, zeros as missing or a categorical column where
+    the first data had none: one feature has splits of two missing types or kinds."""
+    model, x = continued_model(change)
+    feature = 1 if change == "categorical" else 0
+    assert len(split_kinds(model, feature)) == 2, split_kinds(model, feature)
+    x = np.vstack([x, edge_rows(model, x[0])])
+    for options in [{}, {"raw_score": True}, {"start_iteration": 5, "num_iteration": 10}]:
+        check(model, x, pred_leaf=pred_leaf, **options)

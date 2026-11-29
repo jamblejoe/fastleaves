@@ -50,12 +50,14 @@ impl Model {
     }
 
     /// Writes into `out` (float64, one per row) the predictions for the C-contiguous float64
-    /// matrix `x` from trees `start..end`, on `num_threads` threads (0: all cores). Releases the GIL.
+    /// matrix `x` from trees `start..end`, on `num_threads` threads (0: all cores). Values within
+    /// ±1e-35 read as 0 if `small_as_zero` (LightGBM's dense and CSC inputs, not CSR). Releases the GIL.
     #[allow(clippy::too_many_arguments)] // mirrors the Python call
     fn predict(
         &self,
         py: Python,
         x: PyBuffer<f64>,
+        small_as_zero: bool,
         out: PyBuffer<f64>,
         start: usize,
         end: usize,
@@ -63,7 +65,9 @@ impl Model {
         num_threads: usize,
     ) -> PyResult<()> {
         let (x, rows) = self.rows(&x, start..end)?;
-        let res = run(py, num_threads, rows, rows, |res| self.0.predict(x, res, start..end, raw_score))?;
+        let res = run(py, num_threads, rows, rows, |res| {
+            self.0.predict(x, small_as_zero, res, start..end, raw_score)
+        })?;
         write(py, &out, &res)
     }
 
@@ -73,6 +77,7 @@ impl Model {
         &self,
         py: Python,
         x: PyBuffer<f64>,
+        small_as_zero: bool,
         out: PyBuffer<i32>,
         start: usize,
         end: usize,
@@ -81,7 +86,7 @@ impl Model {
         let (x, rows) = self.rows(&x, start..end)?;
         let forest = &self.0.forest;
         let res = run(py, num_threads, rows, rows * (end - start), |res| {
-            forest.predict_leaf(x, res, start..end);
+            forest.predict_leaf(x, small_as_zero, res, start..end);
             Ok(())
         })?;
         write(py, &out, &res)
