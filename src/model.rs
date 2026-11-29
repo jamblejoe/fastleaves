@@ -12,6 +12,8 @@ use std::str::FromStr;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Output {
     Identity,
+    /// `sign(x) * x * x`, for regression objectives trained with `reg_sqrt`.
+    SignedSquare,
     Exp,
     /// `1 / (1 + exp(-sigmoid * score))`, for `binary` and `cross_entropy` (sigmoid 1).
     Sigmoid(f64),
@@ -70,6 +72,10 @@ impl Model {
         self.forest.predict_raw(x, out, trees);
         match output {
             Output::Identity => {}
+            Output::SignedSquare => out.iter_mut().for_each(|v| {
+                let sign = (*v > 0.0) as i32 - (*v < 0.0) as i32; // LightGBM's `Common::Sign`
+                *v = f64::from(sign) * *v * *v
+            }),
             Output::Exp => out.iter_mut().for_each(|v| *v = v.exp()),
             Output::Sigmoid(s) => out.iter_mut().for_each(|v| *v = 1.0 / (1.0 + (-s * *v).exp())),
         }
@@ -80,7 +86,10 @@ impl Model {
 fn output(objective: &str) -> Result<Output, Error> {
     let mut words = objective.split(' ');
     match words.next().unwrap_or("") {
-        "regression" if words.any(|w| w == "sqrt") => Err(Error::unsupported("output of sqrt regression")),
+        // LightGBM writes `sqrt` after these names for `reg_sqrt`; huber and poisson to tweedie ignore it
+        "regression" | "regression_l1" | "fair" | "quantile" | "mape" if words.any(|w| w == "sqrt") => {
+            Ok(Output::SignedSquare)
+        }
         "regression" | "regression_l1" | "huber" | "fair" | "quantile" | "mape" => Ok(Output::Identity),
         "poisson" | "gamma" | "tweedie" => Ok(Output::Exp),
         "cross_entropy" => Ok(Output::Sigmoid(1.0)),
@@ -364,7 +373,13 @@ shrinkage=1";
             ("binary sigmoid:0.1234567890123456789012", Some(Output::Sigmoid(0.12345678901234568))),
             ("binary sigmoid:0.12345678901234567890123", None),
             ("cross_entropy", Some(Output::Sigmoid(1.0))),
-            ("regression sqrt", None),
+            ("regression sqrt", Some(Output::SignedSquare)),
+            ("regression_l1 sqrt", Some(Output::SignedSquare)),
+            ("fair fair_c:1 sqrt", Some(Output::SignedSquare)),
+            ("quantile alpha:0.8 sqrt", Some(Output::SignedSquare)),
+            ("mape sqrt", Some(Output::SignedSquare)),
+            ("huber sqrt", Some(Output::Identity)),
+            ("poisson sqrt", Some(Output::Exp)),
             ("cross_entropy_lambda", None),
             ("lambdarank", None),
             ("none", None),
@@ -372,6 +387,15 @@ shrinkage=1";
         for (objective, expected) in cases {
             assert_eq!(output(objective).ok(), expected, "{objective}");
         }
+    }
+
+    #[test]
+    fn signed_square_output() {
+        let tree = set(TREE, "leaf_value", Some("-1.5 2 0"));
+        let m = Model::parse(&set(&model(&[&tree, &tree]), "objective", Some("regression_l1 sqrt"))).unwrap();
+        let x = [0.2, 1.0, 0.2, 2.0, 0.7, 1.0];
+        assert_eq!(predict(&m, &x, true), [-3.0, 4.0, 0.0]);
+        assert_eq!(predict(&m, &x, false), [-9.0, 16.0, 0.0]);
     }
 
     #[test]
