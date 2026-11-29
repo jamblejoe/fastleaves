@@ -27,6 +27,7 @@ OBJECTIVES = {
     "cross_entropy": ({"objective": "cross_entropy"}, "probability"),
     "sqrt regression": ({"objective": "regression", "reg_sqrt": True}, "positive"),
     "multiclass": ({"objective": "multiclass", "num_class": 3}, "class"),
+    "multiclassova": ({"objective": "multiclassova", "num_class": 3}, "class"),
 }
 
 
@@ -275,10 +276,10 @@ def assert_bit_identical(actual, expected):
         )
 
 
-def model_file(n_features, trees, objective="regression"):
+def model_file(n_features, trees, objective="regression", num_class=1):
     """A LightGBM model file with `n_features` columns and the given tree blocks."""
     header = [
-        "tree", "version=v4", "num_class=1", "num_tree_per_iteration=1", "label_index=0",
+        "tree", "version=v4", f"num_class={num_class}", f"num_tree_per_iteration={num_class}", "label_index=0",
         f"max_feature_idx={n_features - 1}", f"objective={objective}",
         "feature_names=" + " ".join(f"Column_{f}" for f in range(n_features)),
         "feature_infos=" + " ".join(["none"] * n_features),

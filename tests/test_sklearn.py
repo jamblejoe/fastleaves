@@ -10,7 +10,6 @@ from sklearn.exceptions import NotFittedError
 
 import fastleaves
 from cases import assert_bit_identical
-from fastleaves import UnsupportedError
 
 
 def frame(n, seed):
@@ -45,10 +44,23 @@ def fitted(name):
     elif name == "classifier, integer labels, numpy":
         x, rows = x[["a", "b"]].to_numpy(), rows[["a", "b"]].to_numpy()
         model = lightgbm.LGBMClassifier(n_estimators=20, verbose=-1).fit(x, np.where(y > 0.5, 7, 3))
+    elif name == "3 classes, string labels, early stopping":
+        label = lambda y: np.array(["low", "mid", "high"])[np.digitize(y, [0, 1])]  # noqa: E731
+        model = early_stopped(lightgbm.LGBMClassifier(**params), x, label(y), x_valid, label(y_valid))
+    elif name == "4 classes, multiclassova, integer labels, numpy":
+        x, rows = x[["a", "b"]].to_numpy(), rows[["a", "b"]].to_numpy()
+        model = lightgbm.LGBMClassifier(objective="multiclassova", n_estimators=20, verbose=-1)
+        model.fit(x, np.digitize(y, [-0.5, 0.5, 1.5]) * 10)
     return model, rows
 
 
-MODELS = ["regressor, early stopping", "classifier, string labels, early stopping", "classifier, integer labels, numpy"]
+MODELS = [
+    "regressor, early stopping",
+    "classifier, string labels, early stopping",
+    "classifier, integer labels, numpy",
+    "3 classes, string labels, early stopping",
+    "4 classes, multiclassova, integer labels, numpy",
+]
 OPTIONS = {
     "default": {},
     "raw_score": dict(raw_score=True),
@@ -111,6 +123,11 @@ def test_types():
     assert type(fast) is fastleaves.Classifier
     assert fast.best_iteration == classifier.best_iteration_ > 0
     assert list(fast.classes_) == ["no", "yes"] and fast.classes_ is not classifier.classes_
+    for name, classes in [("3 classes, string labels, early stopping", ["high", "low", "mid"]),
+                          ("4 classes, multiclassova, integer labels, numpy", [0, 10, 20, 30])]:
+        multiclass, _ = fitted(name)
+        assert type(fastleaves.from_sklearn(multiclass)) is fastleaves.Classifier
+        assert list(fastleaves.from_sklearn(multiclass).classes_) == classes
 
 
 def test_wrong_kind_of_model():
@@ -141,10 +158,3 @@ def test_not_fitted():
     for model in [lightgbm.LGBMRegressor(), lightgbm.LGBMClassifier()]:
         with pytest.raises(NotFittedError):
             fastleaves.from_sklearn(model)
-
-
-def test_multiclass_classifier_refused():
-    x, y = frame(300, 0)
-    model = lightgbm.LGBMClassifier(n_estimators=3, verbose=-1).fit(x, np.digitize(y, [0, 1]))
-    with pytest.raises(UnsupportedError):
-        fastleaves.from_sklearn(model)

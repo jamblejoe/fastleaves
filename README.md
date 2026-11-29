@@ -23,18 +23,18 @@ Where the LightGBM model is at hand, in the process that trained it, copy it:
 fast = fastleaves.from_lightgbm(booster)   # a lightgbm.Booster (from lightgbm.train)
 fast.predict(X)                            # == booster.predict(X)
 
-fast = fastleaves.from_sklearn(model)      # a fitted LGBMRegressor or LGBMClassifier (binary)
+fast = fastleaves.from_sklearn(model)      # a fitted LGBMRegressor or LGBMClassifier
 fast.predict(X)                            # == model.predict(X): class labels for a classifier
 fast.predict_proba(X)                      # == model.predict_proba(X), classifiers only
 ```
 
 The methods take the same arguments as LightGBM's, in the same order, and return the same
-values, bit for bit: float64 predictions, int32 leaf indices with `pred_leaf=True`, the
-model's class labels from a classifier's `predict`. `X` is a numpy array, list of lists,
+values, bit for bit: float64 predictions (one column per class for multiclass models), int32
+leaf indices with `pred_leaf=True`, the model's class labels from a classifier's `predict`. `X` is a numpy array, list of lists,
 pandas DataFrame or scipy sparse matrix. The early-stopping iteration carries over; `num_threads` defaults to all
 cores (a scikit-learn model's `n_jobs` is not copied). A model file holds only the booster:
-a classifier saved with `model.booster_.save_model` predicts like `model.booster_`, the
-probability of the second class, without labels.
+a classifier saved with `model.booster_.save_model` predicts like `model.booster_`: class
+probabilities without labels, and for two classes only that of the second.
 
 fastleaves is built for thousands to millions of rows per call; small batches work but are
 not optimized. Refusals (see the scope below) raise `fastleaves.UnsupportedError`, a
@@ -56,7 +56,7 @@ not optimized. Refusals (see the scope below) raise `fastleaves.UnsupportedError
 | Splits | numerical; categorical with up to 255 distinct categories per feature (any category IDs); both kinds on one feature (continued training, see below) | more than 255 categories on one feature |
 | Size | up to 256 features used in splits (any number of input columns; a feature with splits of two kinds or missing-value modes counts twice), 254 thresholds per feature (enough for LightGBM's default `max_bin=255`), 32,768 leaves per tree | larger models |
 | Missing values | all modes (`None`, `NaN`, `Zero`), also several on one feature (continued training, see below) | — |
-| Output | `regression`, `regression_l1`, `huber`, `fair`, `quantile`, `mape` (also with `reg_sqrt`), `poisson`, `gamma`, `tweedie`, `binary`, `cross_entropy`; random-forest mode; any single-output objective with `raw_score=True` | `cross_entropy_lambda` output, a `binary` sigmoid with more than 22 digits after the decimal point (LightGBM writes at most 9), multiclass, linear trees |
+| Output | `regression`, `regression_l1`, `huber`, `fair`, `quantile`, `mape` (also with `reg_sqrt`), `poisson`, `gamma`, `tweedie`, `binary`, `cross_entropy`, `multiclass`, `multiclassova`; random-forest mode; any objective with `raw_score=True` | `cross_entropy_lambda` output, a `binary` or `multiclassova` sigmoid with more than 22 digits after the decimal point (LightGBM writes at most 9), linear trees |
 | Input | 2D numpy (float64, float32, integer); list of lists; pandas DataFrame incl. categorical columns; scipy sparse matrices and arrays (float64, float32), converted to dense rows about 256 MB at a time | 1D input |
 | `predict` options | `start_iteration`, `num_iteration`, `raw_score`, `pred_leaf`, `validate_features`, `num_threads` (default: all cores) | `pred_contrib`, other options |
 | Platform | Linux and Windows x86-64, Python 3.11+; fast path on AVX-512 CPUs, slower scalar path elsewhere | macOS |
@@ -70,7 +70,7 @@ LightGBM reads as 0 from dense and CSC inputs but not from CSR inputs (scipy for
 than CSC go through CSR). `predict` releases the GIL.
 
 Not planned: training, SHAP, GPU, XGBoost/CatBoost models, single-row latency.
-Next: models with more thresholds, then multiclass.
+Next: models with more thresholds.
 
 ## Performance
 

@@ -56,8 +56,9 @@ class Booster:
         validate_features=False,
         num_threads=0,
     ):
-        """Same arguments and results as `lightgbm.Booster.predict`: float64 predictions, or
-        with `pred_leaf=True` an int32 matrix of leaf indices, one column per tree.
+        """Same arguments and results as `lightgbm.Booster.predict`: float64 predictions (a
+        column per class for multiclass models), or with `pred_leaf=True` an int32 matrix of
+        leaf indices, one column per tree.
 
         `data` is a 2D numpy array, list of lists, pandas DataFrame or scipy sparse matrix
         (converted to dense rows a chunk at a time). `validate_features`
@@ -70,17 +71,22 @@ class Booster:
             self._validate_features(data)
         if num_iteration is None:  # as LightGBM
             num_iteration = self.best_iteration if start_iteration <= 0 else -1
-        n = self._model.num_trees  # one tree per iteration
+        k = self._model.num_class  # trees per iteration
+        n = self._model.num_trees // k  # iterations, as LightGBM: trees left over are not used
         start = min(max(start_iteration, 0), n)
         count = n - start if num_iteration <= 0 else min(num_iteration, n - start)
         rows, chunks, small_as_zero = _chunks(data, self.pandas_categorical)
         threads = max(int(num_threads), 0)
-        out = np.empty((rows, count), dtype=np.int32) if pred_leaf else np.empty(rows, dtype=np.float64)
+        if pred_leaf:
+            out = np.empty((rows, count * k), dtype=np.int32)
+        else:
+            # a column per class, as LightGBM; it returns no rows as a 1D array
+            out = np.empty((rows, k) if k > 1 and rows else rows, dtype=np.float64)
         at = 0
         for x in chunks:
             part = out[at : at + len(x)]
             if pred_leaf:
-                self._model.predict_leaf(x, small_as_zero, part, start, start + count, threads)
+                self._model.predict_leaf(x, small_as_zero, part, start * k, (start + count) * k, threads)
             else:
                 self._model.predict(x, small_as_zero, part, start, start + count, bool(raw_score), threads)
             at += len(x)

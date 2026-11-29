@@ -53,7 +53,6 @@ MODELS = {
     "more than 255 categories on one feature": many_categories_model,
     "more than 254 thresholds per feature": many_thresholds_model,
     "more than 32,768 leaves in a tree": many_leaves_model,
-    "multiclass": lambda: train("multiclass", "numeric", "default"),
     "linear trees": lambda: train("regression", "numeric", "linear trees"),
     "model file version 3": old_version_model,
 }
@@ -75,17 +74,19 @@ def cross_entropy_lambda_model():
     return lightgbm.train({"verbose": -1, "objective": "cross_entropy_lambda"}, lightgbm.Dataset(x, rng.random(1000)), 5)
 
 
-def long_sigmoid_model():
-    """A binary model whose sigmoid has 23 digits after the decimal point, one more than supported."""
-    text = train("binary", "numeric", "default").model_to_string()
-    text = text.replace("objective=binary sigmoid:1\n", "objective=binary sigmoid:1.23456789012345678901234\n")
+def long_sigmoid_model(objective):
+    """A model whose sigmoid has 23 digits after the decimal point, one more than supported."""
+    text = train(objective, "numeric", "default").model_to_string()
+    assert text.count(" sigmoid:1\n") == 1
+    text = text.replace(" sigmoid:1\n", " sigmoid:1.23456789012345678901234\n")
     lightgbm.Booster(model_str=text)  # LightGBM loads it
     return fastleaves.Booster(model_str=text)
 
 
 OUTPUTS = {
     "cross_entropy_lambda": lambda: fastleaves.from_lightgbm(cross_entropy_lambda_model()),
-    "binary sigmoid with more than 22 digits after the decimal point": long_sigmoid_model,
+    "binary sigmoid with more than 22 digits after the decimal point": lambda: long_sigmoid_model("binary"),
+    "multiclassova sigmoid with more than 22 digits after the decimal point": lambda: long_sigmoid_model("multiclassova"),
 }
 
 

@@ -35,7 +35,15 @@ def random_model(seed):
     for t in range(rng.integers(1, 60)):
         n_leaves = 1 if rng.random() < 0.1 else int(2 ** rng.uniform(1, 10))
         trees.append(random_tree(rng, t, n_leaves, kind, missing, pool))
-    return model_file(n_features, trees, rng.choice(["regression", "poisson"]))
+    # multiclass: tree i is class i % num_class's; trees after the last whole iteration are not used
+    objective = rng.choice(["regression", "poisson", "multiclass", "multiclassova"])
+    if not objective.startswith("multiclass"):
+        return model_file(n_features, trees, objective)
+    num_class = int(rng.choice([2, 3, 7]))
+    objective += f" num_class:{num_class}"
+    if objective.startswith("multiclassova"):
+        objective += " sigmoid:" + rng.choice(["1", "0.5", "2.3892"])  # LightGBM reads 2.3892 one double off
+    return model_file(n_features, trees, objective, num_class)
 
 
 def random_tree(rng, number, n_leaves, kind, missing, pool):
@@ -100,8 +108,9 @@ def test_random_model(seed):
     model, booster = lightgbm.Booster(model_str=text), fastleaves.Booster(model_str=text)
     rng = np.random.default_rng(seed)
     x = random_rows(rng, model, 5000)  # more than one block of 4096 rows
-    n_trees = model.num_trees()
-    start, count = rng.integers(0, n_trees + 1), rng.integers(1, n_trees + 1)
+    n_iterations = model.num_trees() // model.num_model_per_iteration()
+    # up to one iteration more than the model has (a multiclass model may have none)
+    start, count = rng.integers(0, n_iterations + 1), rng.integers(1, n_iterations + 2)
     for options in [{}, {"raw_score": True}, {"pred_leaf": True},
                     {"start_iteration": start, "num_iteration": count},
                     {"pred_leaf": True, "start_iteration": start, "num_iteration": count}]:

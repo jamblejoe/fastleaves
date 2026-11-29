@@ -44,14 +44,21 @@ impl Model {
         self.0.forest.n_trees()
     }
 
+    /// Classes, and trees per iteration.
+    #[getter]
+    fn num_class(&self) -> usize {
+        self.0.num_class
+    }
+
     #[getter]
     fn feature_names(&self) -> Vec<String> {
         self.0.feature_names.clone()
     }
 
-    /// Writes into `out` (float64, one per row) the predictions for the C-contiguous float64
-    /// matrix `x` from trees `start..end`, on `num_threads` threads (0: all cores). Values within
-    /// ±1e-35 read as 0 if `small_as_zero` (LightGBM's dense and CSC inputs, not CSR). Releases the GIL.
+    /// Writes into `out` (float64, `num_class` per row) the predictions for the C-contiguous float64
+    /// matrix `x` from iterations `start..end`, on `num_threads` threads (0: all cores). Values
+    /// within ±1e-35 read as 0 if `small_as_zero` (LightGBM's dense and CSC inputs, not CSR).
+    /// Releases the GIL.
     #[allow(clippy::too_many_arguments)] // mirrors the Python call
     fn predict(
         &self,
@@ -64,8 +71,9 @@ impl Model {
         raw_score: bool,
         num_threads: usize,
     ) -> PyResult<()> {
-        let (x, rows) = self.rows(&x, start..end)?;
-        let res = run(py, num_threads, rows, rows, |res| {
+        let k = self.0.num_class;
+        let (x, rows) = self.rows(&x, start.saturating_mul(k)..end.saturating_mul(k))?;
+        let res = run(py, num_threads, rows, rows * k, |res| {
             self.0.predict(x, small_as_zero, res, start..end, raw_score)
         })?;
         write(py, &out, &res)

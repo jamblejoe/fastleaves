@@ -6,18 +6,31 @@ All notable changes to fastleaves. The format follows
 
 ## [Unreleased]
 
-- Fixed: `regression_l1`, `fair`, `quantile` and `mape` models trained with `reg_sqrt=True`
-  predicted raw scores instead of LightGBM's squared outputs, without an error. Their
-  predictions, and those of `regression` with `reg_sqrt=True` (raw scores only before), are now
-  LightGBM's: `sign(x) * x * x` of the raw score.
-- Random-forest models (`boosting="rf"`) are supported: predictions are the mean of the trees,
-  raw scores their sum, as in LightGBM.
+- Multiclass models (`multiclass` and `multiclassova`) are supported. `predict` returns one
+  column per class, as LightGBM does: probabilities, or raw scores with `raw_score=True`; with
+  `pred_leaf=True` one column per tree, the trees of each iteration together. A model file
+  whose number of trees is not a multiple of the classes predicts with the whole iterations
+  only, as in LightGBM.
+- `fastleaves.from_sklearn` copies multiclass `LGBMClassifier`s too: `predict` returns their
+  class labels and `predict_proba` the probability of each class.
+- Model files with `num_tree_per_iteration` other than `num_class` are refused (LightGBM
+  does not write them).
+- Random-forest models (`boosting="rf"`) are supported: predictions are the mean over the
+  iterations (of each class's trees for multiclass), raw scores the sum, as in LightGBM.
 - Models from continued training whose splits on one feature mix kinds (numerical and
   categorical) or missing-value modes are supported. Such a feature counts twice towards the
   limit of 256 features used in splits.
 - scipy sparse matrices and arrays (float64 or float32) are accepted as input. They are
   converted to dense rows about 256 MB at a time; values within ±1e-35 are read as LightGBM
   reads them from each format. scipy is not a dependency.
+
+## [0.7.1] - 2026-11-29
+
+- Fixed: `regression_l1`, `fair`, `quantile` and `mape` models trained with `reg_sqrt=True`
+  predicted raw scores instead of LightGBM's squared outputs, without an error (since 0.1.0).
+  Their predictions, and those of `regression` with `reg_sqrt=True` (raw scores only before),
+  are now LightGBM's: `sign(x) * x * x` of the raw score. `raw_score=True` and
+  `pred_leaf=True` were not affected.
 
 ## [0.7.0] - 2026-11-28
 
