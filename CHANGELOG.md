@@ -22,9 +22,9 @@ All notable changes to fastleaves. The format follows
   limit of 256 features used in splits.
 - scipy sparse matrices and arrays (float64 or float32) are accepted as input, read as
   LightGBM reads each format: CSR and CSC without a copy, other formats after converting them
-  to CSR. To bound memory, they are expanded to dense rows about 256 MB at a time. Values within ±1e-35 and
-  duplicate entries read as in LightGBM. CSC matrices with unsorted indices are refused.
-  scipy is not a dependency.
+  to CSR. To bound memory, they are expanded to dense rows about 256 MB at a time. Values
+  within ±1e-35 and duplicate entries read as in LightGBM. CSC matrices with unsorted indices
+  are refused. scipy is not a dependency.
 
 ## [0.7.1] - 2026-11-29
 
