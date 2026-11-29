@@ -57,7 +57,7 @@ not optimized. Refusals (see the scope below) raise `fastleaves.UnsupportedError
 | Size | up to 256 features used in splits (any number of input columns; a feature with splits of two kinds or missing-value modes counts twice), 254 thresholds per feature (enough for LightGBM's default `max_bin=255`), 32,768 leaves per tree | larger models |
 | Missing values | all modes (`None`, `NaN`, `Zero`), also several on one feature (continued training, see below) | — |
 | Output | `regression`, `regression_l1`, `huber`, `fair`, `quantile`, `mape` (also with `reg_sqrt`), `poisson`, `gamma`, `tweedie`, `binary`, `cross_entropy`, `multiclass`, `multiclassova`; random-forest mode; any objective with `raw_score=True` | `cross_entropy_lambda` output, a `binary` or `multiclassova` sigmoid with more than 22 digits after the decimal point (LightGBM writes at most 9), linear trees |
-| Input | 2D numpy (float64, float32, integer); list of lists; pandas DataFrame incl. categorical columns; scipy sparse matrices and arrays (float64, float32), converted to dense rows about 256 MB at a time | 1D input |
+| Input | 2D numpy (float64, float32, integer); list of lists; pandas DataFrame incl. categorical columns; scipy sparse matrices and arrays (float64, float32): CSR and CSC read without a copy, other formats converted to CSR as LightGBM does, then dense rows about 256 MB at a time | 1D input; CSC with unsorted indices |
 | `predict` options | `start_iteration`, `num_iteration`, `raw_score`, `pred_leaf`, `validate_features`, `num_threads` (default: all cores) | `pred_contrib`, other options |
 | Platform | Linux and Windows x86-64, Python 3.11+; fast path on AVX-512 CPUs, slower scalar path elsewhere | macOS |
 
@@ -67,7 +67,8 @@ where the old had none. fastleaves reads such a feature once for each kind of sp
 
 NaN, ±inf, ±0 and unseen categories behave as in LightGBM. So do values within ±1e-35, which
 LightGBM reads as 0 from dense and CSC inputs but not from CSR inputs (scipy formats other
-than CSC go through CSR). `predict` releases the GIL.
+than CSC go through CSR), and duplicate entries of a sparse matrix: of two values at one place,
+LightGBM keeps the later in a CSR row and the first in a CSC column. `predict` releases the GIL.
 
 Not planned: training, SHAP, GPU, XGBoost/CatBoost models, single-row latency.
 Next: models with more thresholds.

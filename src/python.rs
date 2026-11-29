@@ -81,6 +81,7 @@ impl Model {
 
     /// Writes into `out` (int32, rows × `end - start`) LightGBM's leaf index for each row of `x`
     /// and each of trees `start..end`.
+    #[allow(clippy::too_many_arguments)] // mirrors the Python call
     fn predict_leaf(
         &self,
         py: Python,
@@ -116,16 +117,76 @@ impl Model {
         if trees.start > trees.end || trees.end > self.0.forest.n_trees() {
             return Err(PyValueError::new_err(format!("no trees {trees:?}")));
         }
-        let ptr = x.as_slice_ptr().ok_or_else(|| PyValueError::new_err("x must be C-contiguous"))?;
-        // SAFETY: `PyBuffer::<f64>::get` checked the format, item size and alignment, and
-        // `as_slice_ptr` checked that the buffer is C-contiguous, so `ptr` covers exactly
-        // rows × cols valid f64 values. The buffer keeps the array alive, and the array cannot be
-        // resized while exported, until `x` is dropped; the slice borrows `x`, so it cannot outlive it.
-        // Python code in another thread may still write to the array while the GIL is released.
+        // Python code in another thread may write to `x` while `predict` releases the GIL.
         // fastleaves reads it only in `Forest::bin_block`, which maps every f64 to a valid bin, so such
         // a write can only change the predictions of the rows it touches, as in LightGBM.
-        Ok((unsafe { ptr.as_ref() }, rows))
+        Ok((slice(x)?, rows))
     }
+}
+
+/// The values of the C-contiguous buffer `buf`.
+fn slice<T: Element>(buf: &PyBuffer<T>) -> PyResult<&[T]> {
+    let ptr = buf.as_slice_ptr().ok_or_else(|| PyValueError::new_err("array must be C-contiguous"))?;
+    // SAFETY: `PyBuffer::<T>::get` checked the format, item size and alignment, and
+    // `as_slice_ptr` checked that the buffer is C-contiguous, so `ptr` covers exactly its valid
+    // `T` values. The buffer keeps the array alive, and the array cannot be resized while exported,
+    // until `buf` is dropped; the slice borrows `buf`, so it cannot outlive it.
+    Ok(unsafe { ptr.as_ref() })
+}
+
+/// Writes into `out` (float64, `end - start` rows of `cols`) the dense rows `start..end` of a scipy
+/// CSR matrix, or CSC if `csc`, given by its arrays: `indptr` int32 or int64, `indices` int32,
+/// `data` float32 or float64 (see `sparse`). Keeps the GIL, so the arrays cannot change meanwhile.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)] // the matrix's arrays and the rows wanted
+fn sparse_rows(
+    py: Python,
+    csc: bool,
+    indptr: &Bound<'_, PyAny>,
+    indices: PyBuffer<i32>,
+    data: &Bound<'_, PyAny>,
+    cols: usize,
+    start: usize,
+    end: usize,
+    out: PyBuffer<f64>,
+) -> PyResult<()> {
+    let indices = slice(&indices)?;
+    let mut res = vec![0.0; end.saturating_sub(start) * cols];
+    let rows = start..end;
+    match PyBuffer::<i32>::get(indptr) {
+        Ok(p) => sparse_values(csc, &p, indices, data, cols, rows, &mut res)?,
+        Err(_) => sparse_values(csc, &PyBuffer::<i64>::get(indptr)?, indices, data, cols, rows, &mut res)?,
+    }
+    write(py, &out, &res)
+}
+
+/// `sparse_rows` for one type of `indptr`, `data` float32 or float64.
+fn sparse_values<P: Element + Copy + Into<i64>>(
+    csc: bool,
+    indptr: &PyBuffer<P>,
+    indices: &[i32],
+    data: &Bound<'_, PyAny>,
+    cols: usize,
+    rows: Range<usize>,
+    out: &mut [f64],
+) -> PyResult<()> {
+    match PyBuffer::<f32>::get(data) {
+        Ok(d) => dense(csc, slice(indptr)?, indices, slice(&d)?, cols, rows, out),
+        Err(_) => dense(csc, slice(indptr)?, indices, slice(&PyBuffer::<f64>::get(data)?)?, cols, rows, out),
+    }
+}
+
+fn dense<P: Copy + Into<i64>, D: Copy + Into<f64>>(
+    csc: bool,
+    indptr: &[P],
+    indices: &[i32],
+    data: &[D],
+    cols: usize,
+    rows: Range<usize>,
+    out: &mut [f64],
+) -> PyResult<()> {
+    let f = if csc { crate::sparse::csc_rows } else { crate::sparse::csr_rows };
+    f(indptr, indices, data, cols, rows, out).map_err(py_err)
 }
 
 /// Copies `res` into the C-contiguous, writable buffer `out` of the same length.
@@ -182,5 +243,6 @@ fn isa() -> &'static str {
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Model>()?;
     m.add_function(wrap_pyfunction!(isa, m)?)?;
+    m.add_function(wrap_pyfunction!(sparse_rows, m)?)?;
     m.add("UnsupportedError", m.py().get_type::<UnsupportedError>())
 }

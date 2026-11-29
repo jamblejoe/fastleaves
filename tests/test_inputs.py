@@ -111,6 +111,61 @@ def test_sparse_input_in_chunks(chunk_rows, n, pred_leaf, monkeypatch):
     check(train(*MODEL), scipy.sparse.csr_matrix(x), pred_leaf=pred_leaf)
 
 
+def with_duplicates(m):
+    """`m` (CSR or CSC) with each stored value stored twice, next to a large value: the large one
+    first in CSR, where LightGBM keeps a row's later value, and second in CSC, where it keeps the
+    first. So LightGBM predicts what it predicts for `m`."""
+    junk = np.random.default_rng(5).normal(size=len(m.data)) * 1000
+    data = np.empty(2 * len(m.data))
+    data[0::2], data[1::2] = (m.data, junk) if m.format == "csc" else (junk, m.data)
+    dup = type(m)((data, np.repeat(m.indices, 2), m.indptr * 2), shape=m.shape)
+    assert not dup.has_canonical_format
+    return dup
+
+
+@PRED_LEAF
+@pytest.mark.parametrize("form", [scipy.sparse.csr_matrix, scipy.sparse.csc_matrix], ids=["csr", "csc"])
+def test_sparse_input_with_duplicates(form, pred_leaf):
+    """Duplicate entries, which scipy's toarray would add up, are read as LightGBM reads them."""
+    model = train(*MODEL)
+    x = rows(1000)
+    dup = with_duplicates(form(x))
+    check(model, dup, pred_leaf=pred_leaf)
+    assert_bit_identical(fastleaves.from_lightgbm(model).predict(dup), model.predict(x))
+
+
+def test_sparse_input_csr_with_unsorted_indices():
+    m = scipy.sparse.csr_matrix(rows(1000))
+    for r in range(m.shape[0]):  # reverse each row's entries
+        a, b = m.indptr[r], m.indptr[r + 1]
+        m.indices[a:b], m.data[a:b] = m.indices[a:b][::-1].copy(), m.data[a:b][::-1].copy()
+    m.has_sorted_indices = False
+    check(train(*MODEL), m)
+
+
+@pytest.mark.parametrize("form", [scipy.sparse.csr_matrix, scipy.sparse.csc_matrix], ids=["csr", "csc"])
+def test_sparse_input_with_int64_indices(form):
+    m = form(rows(1000))
+    m.indptr, m.indices = m.indptr.astype(np.int64), m.indices.astype(np.int64)
+    check(train(*MODEL), m)
+
+
+@pytest.mark.parametrize("form", [scipy.sparse.csr_matrix, scipy.sparse.csc_matrix], ids=["csr", "csc"])
+def test_sparse_input_is_not_copied(form, monkeypatch):
+    """CSR and CSC matrices are read as they are, as LightGBM reads them: not converted to
+    another format or to a dense array."""
+    m = form(rows(5000))
+    fast = fastleaves.from_lightgbm(train(*MODEL))
+    expected = fast.predict(m.toarray())
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("converted")
+
+    for method in ["tocsr", "tocsc", "tocoo", "toarray", "todense", "astype", "copy"]:
+        monkeypatch.setattr(form, method, refuse)
+    assert_bit_identical(fast.predict(m), expected)
+
+
 def test_sparse_input_without_rows():
     check(train(*MODEL), scipy.sparse.csr_matrix(rows(0)))
 

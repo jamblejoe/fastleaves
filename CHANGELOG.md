@@ -20,9 +20,11 @@ All notable changes to fastleaves. The format follows
 - Models from continued training whose splits on one feature mix kinds (numerical and
   categorical) or missing-value modes are supported. Such a feature counts twice towards the
   limit of 256 features used in splits.
-- scipy sparse matrices and arrays (float64 or float32) are accepted as input. They are
-  converted to dense rows about 256 MB at a time; values within ±1e-35 are read as LightGBM
-  reads them from each format. scipy is not a dependency.
+- scipy sparse matrices and arrays (float64 or float32) are accepted as input, read as
+  LightGBM reads each format: CSR and CSC without a copy, other formats after converting them
+  to CSR. They are predicted in chunks of dense rows of about 256 MB. Values within ±1e-35 and
+  duplicate entries read as in LightGBM. CSC matrices with unsorted indices are refused.
+  scipy is not a dependency.
 
 ## [0.7.1] - 2026-11-29
 

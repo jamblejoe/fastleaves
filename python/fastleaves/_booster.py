@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from ._core import Model as _Model
+from ._core import sparse_rows as _sparse_rows
 from ._core import UnsupportedError
 
 # values per dense chunk of a sparse input (256 MB of float64)
@@ -123,19 +124,36 @@ def _pandas_categorical(model_str):
 def _chunks(data, pandas_categorical):
     """The number of rows of `data`; its rows as float64 matrices (`_to_float64`): one, or for a
     scipy sparse matrix consecutive chunks of at most `_SPARSE_CHUNK` values, at least one; and
-    whether LightGBM reads values within ±1e-35 as 0, as it does except in its CSR path."""
+    whether LightGBM reads values within ±1e-35 as 0, as it does except in its CSR path.
+
+    As LightGBM, CSR and CSC matrices are read as they are, without a copy, and other sparse
+    inputs are first converted with `scipy.sparse.csr_matrix`."""
     if not _is_sparse(data):
         x = _to_float64(data, pandas_categorical)
         return len(x), [x], True
     sp = sys.modules["scipy.sparse"]
-    small_as_zero = isinstance(data, sp.csc_matrix)  # LightGBM reads other sparse inputs as CSR
-    csr = data.tocsr()
-    if csr.dtype not in (np.float32, np.float64):
-        raise TypeError(f"Expected np.float32 or np.float64, met type({csr.dtype})")  # as LightGBM
-    rows, cols = csr.shape
+    csc = isinstance(data, sp.csc_matrix)
+    if not csc and not isinstance(data, sp.csr_matrix):
+        data = sp.csr_matrix(data)
+    if data.dtype not in (np.float32, np.float64):
+        raise TypeError(f"Expected np.float32 or np.float64, met type({data.dtype})")  # as LightGBM
+    if data.indptr.dtype not in (np.int32, np.int64):
+        raise TypeError(f"Expected np.int32 or np.int64, met type({data.indptr.dtype})")  # as LightGBM
+    if csc and not data.has_sorted_indices:
+        # LightGBM reads each column in order of its row indices ("only can access by ascent order")
+        raise UnsupportedError("not supported: a CSC matrix with unsorted indices")
+    rows, cols = data.shape
+    indptr, values = np.ascontiguousarray(data.indptr), np.ascontiguousarray(data.data)
+    indices = np.ascontiguousarray(data.indices, dtype=np.int32)  # as LightGBM
     step = max(_SPARSE_CHUNK // max(cols, 1), 1)
-    starts = range(0, max(rows, 1), step)
-    return rows, (np.require(csr[i : i + step].toarray(), np.float64, ["C", "A"]) for i in starts), small_as_zero
+
+    def chunks():
+        for start in range(0, max(rows, 1), step):
+            x = np.empty((min(step, rows - start), cols))
+            _sparse_rows(csc, indptr, indices, values, cols, start, start + len(x), x)
+            yield x
+
+    return rows, chunks(), csc
 
 
 def _is_sparse(data):

@@ -107,8 +107,13 @@ def test_unsupported_option():
 
 BAD_INPUTS = {
     # input: the error LightGBM raises too (LightGBMError for column counts, which fastleaves
-    # raises as ValueError)
+    # raises as ValueError), or UnsupportedError
     "sparse matrix of integers": (scipy.sparse.csr_matrix(np.ones((3, 6), dtype=int)), TypeError),
+    # LightGBM reads each column of a CSC matrix in order of its row indices
+    "CSC matrix with unsorted indices": (
+        scipy.sparse.csc_matrix(([1.0, 2.0], [2, 0], [0, 2, 2, 2, 2, 2, 2]), shape=(3, 6)),
+        UnsupportedError,
+    ),
     "sparse matrix with too few columns": (scipy.sparse.csr_matrix(np.ones((3, 5))), ValueError),
     "1D array": (np.zeros(6), ValueError),
     "too few columns": (np.zeros((3, 5)), ValueError),
