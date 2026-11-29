@@ -136,7 +136,10 @@ fn slice<T: Element>(buf: &PyBuffer<T>) -> PyResult<&[T]> {
 
 /// Writes into `out` (float64, `end - start` rows of `cols`) the dense rows `start..end` of a scipy
 /// CSR matrix, or CSC if `csc`, given by its arrays: `indptr` int32 or int64, `indices` int32,
-/// `data` float32 or float64 (see `sparse`). Keeps the GIL, so the arrays cannot change meanwhile.
+/// `data` float32 or float64 (see `sparse`). Python code in another thread (numpy, for example,
+/// releases the GIL) may still write to the arrays while they are read. `sparse` checks every index
+/// it reads, so such a write can only change the rows written or give an error, as LightGBM reads
+/// the same arrays; it cannot make it read outside them.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)] // the matrix's arrays and the rows wanted
 fn sparse_rows(
