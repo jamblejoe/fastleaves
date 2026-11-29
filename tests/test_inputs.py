@@ -44,6 +44,14 @@ def check(model, data, **options):
     assert_bit_identical(fastleaves.from_lightgbm(model).predict(data, **options), expected)
 
 
+def check_error(model, data, **options):
+    """fastleaves raises on `data` the error LightGBM raises, with its message."""
+    with pytest.raises(Exception) as expected:
+        model.predict(data, **options)
+    with pytest.raises(type(expected.value), match=f"^{re.escape(str(expected.value))}$"):
+        fastleaves.from_lightgbm(model).predict(data, **options)
+
+
 def rows(n, dataset="with NaN"):
     return features(np.random.default_rng(2), n, DATASETS[dataset])
 
@@ -208,7 +216,27 @@ INPUT_FORMS = {
     "bool": lambda x: x > 0,
     "DataFrame": lambda x: pd.DataFrame(x),
     "DataFrame of float32 and int16": lambda x: pd.DataFrame(x).astype({0: np.float32, 4: np.int16}),
+    "DataFrame of nullable Float64 with NA": lambda x: pd.DataFrame(x).astype("Float64").mask(x > 1),
+    "DataFrame of nullable Int64 with NA": lambda x: pd.DataFrame(x * 10).round().astype("Int64").mask(x > 1),
+    "DataFrame of nullable boolean": lambda x: pd.DataFrame(x > 0).astype("boolean"),
 }
+
+
+BAD_DATAFRAMES = {
+    "no rows": lambda x: pd.DataFrame(x[:0]),
+    "object column of floats": lambda x: pd.DataFrame(x).astype({2: object}),
+    "column of strings": lambda x: pd.DataFrame(x).astype({2: str}),
+    "string column": lambda x: pd.DataFrame(x).astype({2: "string"}),
+    "datetime column": lambda x: pd.DataFrame(x).assign(**{"2": pd.Timestamp(0)}),
+    "timedelta column": lambda x: pd.DataFrame(x).astype({2: "timedelta64[ns]"}),
+}
+
+
+@pytest.mark.parametrize("form", BAD_DATAFRAMES)
+def test_dataframes_lightgbm_rejects(form):
+    """DataFrames that LightGBM refuses to read: no rows, or columns that are not numbers or
+    pandas categories."""
+    check_error(train(*MODEL), BAD_DATAFRAMES[form](rows(50, "numeric")))
 
 
 @pytest.mark.parametrize("form", INPUT_FORMS)
@@ -262,6 +290,9 @@ def test_model_file_and_string(tmp_path):
         assert booster.num_feature() == model.num_feature()
         assert booster.num_trees() == model.num_trees()
         assert booster.feature_name() == model.feature_name()
+    for arguments in [{}, {"model_file": tmp_path / "model.txt", "model_str": model.model_to_string()}]:
+        with pytest.raises(TypeError, match="exactly one of model_file and model_str"):
+            fastleaves.Booster(**arguments)
 
 
 def test_model_file_with_non_ascii_feature_names(tmp_path):
@@ -281,7 +312,8 @@ def test_isa_names_the_kernel():
         assert fastleaves.isa() == "scalar"
 
 
-def test_best_iteration_from_early_stopping():
+@functools.cache
+def early_stopped_model():
     x = rows(2000, "numeric")
     y = np.exp(x[:, 0])
     valid = lightgbm.Dataset(x[1000:], y[1000:])
@@ -291,9 +323,27 @@ def test_best_iteration_from_early_stopping():
         num_boost_round=200,
         valid_sets=[valid],
         callbacks=[lightgbm.early_stopping(3, verbose=False)],
+        keep_training_booster=True,  # keep the iterations after the best one
     )
-    assert 0 < model.best_iteration < 200
-    check(model, x)
+    assert 0 < model.best_iteration < model.num_trees() < 200
+    return model, x
+
+
+def test_best_iteration_from_early_stopping():
+    check(*early_stopped_model())
+
+
+@PRED_LEAF
+@pytest.mark.parametrize("num_iteration", [None, -1, 0, 1, 3, 1000])
+@pytest.mark.parametrize("start_iteration", [-1, 0, 2, "best", "last", "after the last"])
+def test_iteration_ranges(start_iteration, num_iteration, pred_leaf):
+    """`start_iteration` and `num_iteration` as LightGBM reads them: a negative start is 0,
+    `num_iteration` None is the best iteration if the start is 0 or less and all otherwise, 0 or
+    less is all, and ranges past the last iteration stop there."""
+    model, x = early_stopped_model()
+    n = model.num_trees()
+    start = {"best": model.best_iteration, "last": n - 1, "after the last": n + 5}.get(start_iteration, start_iteration)
+    check(model, x, start_iteration=start, num_iteration=num_iteration, pred_leaf=pred_leaf)
 
 
 @PRED_LEAF
@@ -374,17 +424,28 @@ def test_binary_sigmoid(sigmoid):
     assert_bit_identical(fastleaves.Booster(model_str=text).predict(x), expected)
 
 
+@functools.cache
+def pandas_categorical_model():
+    """A model trained on a DataFrame with a numerical column "a" and a categorical column "c"."""
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"a": rng.normal(size=1000), "c": pd.Categorical(rng.choice(["x", "y", "z", "w"], 1000))})
+    return lightgbm.train({"verbose": -1, "min_data_per_group": 5}, lightgbm.Dataset(df, df["a"] + (df["c"] == "y")), 10)
+
+
 @PRED_LEAF
 def test_pandas_categorical_columns(pred_leaf):
     """Categories are matched by value, in the order seen in training, as LightGBM does."""
-    rng = np.random.default_rng(3)
-    df = pd.DataFrame({"a": rng.normal(size=1000), "c": pd.Categorical(rng.choice(["x", "y", "z", "w"], 1000))})
-    model = lightgbm.train({"verbose": -1, "min_data_per_group": 5}, lightgbm.Dataset(df, df["a"] + (df["c"] == "y")), 10)
+    model, rng = pandas_categorical_model(), np.random.default_rng(3)
     test = pd.DataFrame({
         "a": rng.normal(size=8),
         "c": pd.Categorical(["y", "x", "unseen", None, "w", "z", "y", "x"], categories=["y", "unseen", "x", "w", "z"]),
     })
     check(model, test, pred_leaf=pred_leaf)
+
+
+def test_pandas_categorical_columns_missing():
+    """A DataFrame without the categorical columns of the training data, as LightGBM refuses it."""
+    check_error(pandas_categorical_model(), pd.DataFrame({"a": [0.5, 1.0], "c": [1.0, 2.0]}))
 
 
 def named(columns):
