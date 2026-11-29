@@ -18,7 +18,7 @@ runs it in one process, which is easier to debug and is how CI runs it on Intel'
 unless it is already set, so the workers' LightGBM thread pools do not compete for the cores;
 LightGBM's predictions do not depend on its thread count, and tests that pass `num_threads`
 still set it. Each worker trains a model when it first needs it and caches it with its test
-rows (`functools.cache` in `cases.py`).
+rows (`functools.cache` in `models.py`).
 
 CI runs the tests on Linux and Windows. GitHub's runners may lack AVX-512, so CI also runs the fast kernel on Intel's emulator (SDE,
 installed by `petarpetrovt/setup-sde`): the kernel tests on every push, the whole suite nightly
@@ -54,7 +54,8 @@ python tests/mutants.py mutants.out/outcomes.json
 | `test_parity.py` | The parity matrix: trained models (objective × dataset × training) and 200 random model files, each × predict options. |
 | `test_inputs.py` | Input forms (dtypes, layouts, lists, DataFrames, pandas categories), scipy sparse inputs (CSR, CSC, COO, `csr_array`, float32, int64 indices; stored zeros and values within ±1e-35; duplicate entries; unsorted CSR; CSR and CSC not copied; chunks of 1 to 5,000 rows; no rows), `reg_sqrt` with every regression objective, models from continued training on different data (splits of two missing types or kinds on one feature), 255 categories on one feature (every category and unseen ones), 254 thresholds on one feature next to 255 categories (each missing-value mode, every threshold and its neighbors), the largest tree (32,768 leaves: a chain 32,767 levels deep and a complete tree, loaded on a 256 KB stack), `binary` sigmoids in the model file (including ones LightGBM's number parser reads one double off, and 22 digits after the decimal point), batch sizes (also with 100 features), no rows (also multiclass), models with many unused features, thread counts (also with `pred_leaf`), rows split among threads (row counts around block boundaries on 2, 3 and 64 threads, also multiclass), calls from several Python threads at once, model files (with `num_feature`, `num_trees`, `feature_name`; non-ASCII feature names), `isa()`, early stopping, `validate_features`, generated rows (hypothesis). |
 | `test_refusals.py` | One test for each refusal in the scope table. |
-| `cases.py` | The datasets, objectives, training settings, test rows, random model files and hand-written model files (a chain, a complete tree) the tests share. |
+| `models.py` | The models the tests share, each with its test rows: trained on the matrix's datasets (objectives, datasets, training settings), at the limits (254 thresholds, continued training), and model files written directly (a chain, a complete tree, random trees). |
+| `rows.py` | What the tests predict on and how they compare: edge values, the splits of a model read from its file, edge and random rows, `assert_bit_identical`. |
 | `mutants.py`, `mutants-survivors.txt` | Not tests: the second stage of the nightly mutation test, and the mutants no test can catch (see above). |
 
 ## The parity matrix
@@ -97,7 +98,7 @@ To be added to the matrix as features land or as more coverage is wanted.
 
 ## Random model files
 
-Trained models only have the shapes training produces. `random_model` in `cases.py` writes
+Trained models only have the shapes training produces. `random_model` in `models.py` writes
 model files directly: 1 to 300 columns with up to 256 used, numerical features with up to
 254 thresholds (edge values among them) and any missing type, categorical features with up
 to 255 categories (IDs below 40, 256 or 30,000), 1 to 59 trees of 1 to 1,023 leaves, some

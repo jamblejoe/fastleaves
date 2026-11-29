@@ -2,7 +2,7 @@
 is one test. It either predicts exactly what LightGBM predicts, or fastleaves refuses it
 with UnsupportedError, as the README's scope table says.
 
-The models come from two sources (see cases.py):
+The models come from two sources (see models.py):
 
 - trained: objective × dataset × training settings, predicting on unseen rows plus edge
   values: NaN, ±inf, ±0, values around LightGBM's zero threshold, categories out of range,
@@ -20,7 +20,8 @@ import numpy as np
 import pytest
 
 import fastleaves
-from cases import DATASETS, N_RANDOM_MODELS, OBJECTIVES, TRAINING, assert_bit_identical, input_rows, random_case, train
+from models import DATASETS, N_RANDOM_MODELS, OBJECTIVES, TRAINING, input_rows, random_case, train
+from rows import assert_bit_identical
 
 PREDICT = {
     "default": {},
