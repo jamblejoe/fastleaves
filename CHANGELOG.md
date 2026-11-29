@@ -6,6 +6,8 @@ All notable changes to fastleaves. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-29
+
 - Multiclass models (`multiclass` and `multiclassova`) are supported. `predict` returns one
   column per class, as LightGBM does: probabilities, or raw scores with `raw_score=True`; with
   `pred_leaf=True` one column per tree, the trees of each iteration together. A model file
