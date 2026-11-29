@@ -52,8 +52,7 @@ python tests/mutants.py mutants.out/outcomes.json
 | File | What it checks |
 |---|---|
 | `test_parity.py` | The parity matrix: objective × dataset × training × predict options. |
-| `test_inputs.py` | Input forms (dtypes, layouts, lists, DataFrames, pandas categories), `reg_sqrt` with every regression objective, 255 categories on one feature (every category and unseen ones), 254 thresholds on one feature next to 255 categories (each missing-value mode, every threshold and its neighbors), the largest tree (32,768 leaves: a chain 32,767 levels deep and a complete tree, loaded on a 256 KB stack), `binary` sigmoids in the model file (including ones LightGBM's number parser reads one double off, and 22 digits after the decimal point), batch sizes (also with 100 features), no rows (also multiclass), models with many unused features, thread counts (also with `pred_leaf`), rows split among threads (row counts around block boundaries on 2, 3 and 64 threads, also multiclass), calls from several Python threads at once, model files (with `num_feature`, `num_trees`, `feature_name`; non-ASCII feature names), `isa()`, early stopping, `validate_features`, generated rows (hypothesis). |
-| `test_sklearn.py` | scikit-learn models (`LGBMRegressor`, `LGBMClassifier` with string and integer labels, with 2, 3 and 4 classes, `multiclass` and `multiclassova`): `predict` and `predict_proba` with each predict option and positional arguments, thread counts (20,000 rows), early stopping, unfitted models, a scikit-learn model passed to `from_lightgbm` and a `Booster` to `from_sklearn`, the deprecated `Booster.from_lightgbm`. |
+| `test_inputs.py` | Input forms (dtypes, layouts, lists, DataFrames, pandas categories), scipy sparse inputs (CSR, CSC, COO, `csr_array`, float32, int64 indices; stored zeros and values within ±1e-35; duplicate entries; unsorted CSR; CSR and CSC not copied; chunks of 1 to 5,000 rows; no rows), `reg_sqrt` with every regression objective, models from continued training on different data (splits of two missing types or kinds on one feature), 255 categories on one feature (every category and unseen ones), 254 thresholds on one feature next to 255 categories (each missing-value mode, every threshold and its neighbors), the largest tree (32,768 leaves: a chain 32,767 levels deep and a complete tree, loaded on a 256 KB stack), `binary` sigmoids in the model file (including ones LightGBM's number parser reads one double off, and 22 digits after the decimal point), batch sizes (also with 100 features), no rows (also multiclass), models with many unused features, thread counts (also with `pred_leaf`), rows split among threads (row counts around block boundaries on 2, 3 and 64 threads, also multiclass), calls from several Python threads at once, model files (with `num_feature`, `num_trees`, `feature_name`; non-ASCII feature names), `isa()`, early stopping, `validate_features`, generated rows (hypothesis). |
 | `test_refusals.py` | One test for each refusal in the scope table. |
 | `test_random_models.py` | 200 model files with random trees, written directly instead of trained (see below). |
 | `cases.py` | The datasets, objectives, training settings, test rows and hand-written model files (a chain, a complete tree) the tests share. |
@@ -75,7 +74,7 @@ with LightGBM's message.
 |---|---|
 | Objective | regression, regression_l1, huber, fair, quantile, mape, poisson, gamma, tweedie, binary, cross_entropy, multiclass, multiclassova (3 classes), sqrt regression |
 | Dataset | numeric; with NaN (missing type NaN); NaN with `use_missing=False` (type None); zero as missing (type Zero); categorical columns with NaN; large category IDs (0 to 29,000); many categories (about 170 in one feature's splits, next to one with 10); 100 features (two categorical, every tenth of the others constant; most are used in splits) |
-| Training | default; deep trees; dart; goss; extra trees; no boost from average; linear trees (refused); random forest (refused) |
+| Training | default; deep trees; dart; goss; extra trees; no boost from average; random forest; linear trees (refused) |
 | Predict options | default; raw_score; num_iteration; start_iteration + num_iteration; start after the last iteration; 1 thread; pred_leaf; pred_leaf with start_iteration + num_iteration |
 
 14 × 8 × 8 × 8 = 7,168 cases, of which 168 are combinations LightGBM cannot train.
@@ -90,9 +89,9 @@ To be added to the matrix as features land or as more coverage is wanted.
 |---|---|
 | Objective | lambdarank, rank_xendcg (need query groups); custom objective (no transformation) |
 | Model shape | more than 254 thresholds (16-bit bins); single-leaf trees in trained models (random model files have them) |
-| Training | monotone and interaction constraints; forced splits; path smoothing; `max_bin` 2 / 15 / 1023; categorical parameters (`max_cat_threshold`, `cat_smooth`, `max_cat_to_onehot`); `init_model` (continued training); `refit` |
+| Training | monotone and interaction constraints; forced splits; path smoothing; `max_bin` 2 / 15 / 1023; categorical parameters (`max_cat_threshold`, `cat_smooth`, `max_cat_to_onehot`); `init_model` (continued training) in the matrix (`test_inputs.py` covers it); `refit` |
 | Predict options | `pred_early_stop`; `predict_disable_shape_check` |
-| Inputs | sparse matrices; pyarrow and polars tables |
+| Inputs | pyarrow and polars tables |
 | Environment | each LightGBM 4.x release; model files saved by older 4.x releases; CPUs without AVX-512 in CI |
 
 ## Random model files

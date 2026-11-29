@@ -5,6 +5,7 @@ pub mod forest;
 pub mod model;
 #[cfg(feature = "python")]
 mod python;
+pub mod sparse;
 
 pub use forest::{Forest, Missing, Node};
 pub use model::{Model, Output};

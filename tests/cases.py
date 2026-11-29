@@ -150,6 +150,18 @@ def splits(model):
                 yield Split(int(f), None, cats, default_left)
 
 
+def split_kinds(model, feature):
+    """The kinds of the model's splits on `feature`: "categorical", or the missing type of a
+    numerical split ("None", "Zero", "NaN")."""
+    kinds = set()
+    for block in model.model_to_string().split("\n\n"):
+        tree = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        for f, d in zip(tree.get("split_feature", "").split(), tree.get("decision_type", "").split()):
+            if int(f) == feature:
+                kinds.add("categorical" if int(d) & 1 else ["None", "Zero", "NaN"][int(d) >> 2 & 3])
+    return kinds
+
+
 def split_categories(model, feature):
     """The categories in any of the model's splits on `feature`."""
     return {c for s in splits(model) if s.feature == feature and s.categories for c in s.categories}
@@ -192,6 +204,26 @@ def thresholds_model(missing, n_thresholds):
         if len(split_thresholds(model, 0)) == n_thresholds:
             return model
     raise AssertionError(f"no model with {n_thresholds} thresholds ({missing})")
+
+
+@functools.cache
+def continued_model(change):
+    """A model trained further (init_model) on data with one change, as LightGBM allows: then
+    the splits on one feature differ in missing type (None and NaN, None and Zero) or in kind
+    (numerical and categorical). Returns the model and rows like its training data."""
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(2000, 2))
+    first = lgb.train({"verbose": -1}, lgb.Dataset(x, x[:, 0] + np.sin(3 * x[:, 1])), 10)
+    params, categorical = {"verbose": -1}, "auto"
+    if change == "NaN":
+        x[rng.random(2000) < 0.2, 0] = np.nan
+    elif change == "Zero":
+        x[rng.random(2000) < 0.2, 0] = 0.0
+        params["zero_as_missing"] = True
+    elif change == "categorical":
+        x[:, 1], categorical = rng.integers(0, 10, 2000), [1]
+    y = x[:, 0] + np.sin(3 * x[:, 1])
+    return lgb.train(params, lgb.Dataset(x, y, categorical_feature=categorical), 10, init_model=first), x
 
 
 def edge_values(model):

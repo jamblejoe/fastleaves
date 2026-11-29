@@ -15,6 +15,16 @@ All notable changes to fastleaves. The format follows
   class labels and `predict_proba` the probability of each class.
 - Model files with `num_tree_per_iteration` other than `num_class` are refused (LightGBM
   does not write them).
+- Random-forest models (`boosting="rf"`) are supported: predictions are the mean over the
+  iterations (of each class's trees for multiclass), raw scores the sum, as in LightGBM.
+- Models from continued training whose splits on one feature mix kinds (numerical and
+  categorical) or missing-value modes are supported. Such a feature counts twice towards the
+  limit of 256 features used in splits.
+- scipy sparse matrices and arrays (float64 or float32) are accepted as input, read as
+  LightGBM reads each format: CSR and CSC without a copy, other formats after converting them
+  to CSR. To bound memory, they are expanded to dense rows about 256 MB at a time. Values
+  within ±1e-35 and duplicate entries read as in LightGBM. CSC matrices with unsorted indices
+  are refused. scipy is not a dependency.
 
 ## [0.7.1] - 2026-11-29
 

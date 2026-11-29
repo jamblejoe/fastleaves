@@ -30,8 +30,8 @@ fast.predict_proba(X)                      # == model.predict_proba(X), classifi
 
 The methods take the same arguments as LightGBM's, in the same order, and return the same
 values, bit for bit: float64 predictions (one column per class for multiclass models), int32
-leaf indices with `pred_leaf=True`, the model's class labels from a classifier's `predict`. `X` is a numpy array, list of lists or
-pandas DataFrame. The early-stopping iteration carries over; `num_threads` defaults to all
+leaf indices with `pred_leaf=True`, the model's class labels from a classifier's `predict`. `X` is a numpy array, list of lists,
+pandas DataFrame or scipy sparse matrix. The early-stopping iteration carries over; `num_threads` defaults to all
 cores (a scikit-learn model's `n_jobs` is not copied). A model file holds only the booster:
 a classifier saved with `model.booster_.save_model` predicts like `model.booster_`: class
 probabilities without labels, and for two classes only that of the second.
@@ -53,19 +53,22 @@ not optimized. Refusals (see the scope below) raise `fastleaves.UnsupportedError
 | | Supported | Raises an error |
 |---|---|---|
 | Model files | LightGBM 4.x | older versions |
-| Splits | numerical; categorical with up to 255 distinct categories per feature (any category IDs) | more than 255 categories on one feature; numerical and categorical splits on one feature (continued training, see below) |
-| Size | up to 256 features used in splits (any number of input columns), 254 thresholds per feature (enough for LightGBM's default `max_bin=255`), 32,768 leaves per tree | larger models |
-| Missing values | all modes (`None`, `NaN`, `Zero`) | different modes on one feature (continued training, see below) |
-| Output | `regression`, `regression_l1`, `huber`, `fair`, `quantile`, `mape` (also with `reg_sqrt`), `poisson`, `gamma`, `tweedie`, `binary`, `cross_entropy`, `multiclass`, `multiclassova`; any objective with `raw_score=True` | `cross_entropy_lambda` output, a `binary` or `multiclassova` sigmoid with more than 22 digits after the decimal point (LightGBM writes at most 9), random-forest mode, linear trees |
-| Input | 2D numpy (float64, float32, integer); list of lists; pandas DataFrame incl. categorical columns | sparse matrices, 1D input |
+| Splits | numerical; categorical with up to 255 distinct categories per feature (any category IDs); both kinds on one feature (continued training, see below) | more than 255 categories on one feature |
+| Size | up to 256 features used in splits (any number of input columns; a feature with splits of two kinds or missing-value modes counts twice), 254 thresholds per feature (enough for LightGBM's default `max_bin=255`), 32,768 leaves per tree | larger models |
+| Missing values | all modes (`None`, `NaN`, `Zero`), also several on one feature (continued training, see below) | — |
+| Output | `regression`, `regression_l1`, `huber`, `fair`, `quantile`, `mape` (also with `reg_sqrt`), `poisson`, `gamma`, `tweedie`, `binary`, `cross_entropy`, `multiclass`, `multiclassova`; random-forest mode; any objective with `raw_score=True` | `cross_entropy_lambda` output, a `binary` or `multiclassova` sigmoid with more than 22 digits after the decimal point (LightGBM writes at most 9), linear trees |
+| Input | 2D numpy (float64, float32, integer); list of lists; pandas DataFrame incl. categorical columns; scipy sparse matrices and arrays (float64, float32): CSR and CSC read without a copy, other formats converted to CSR as LightGBM does, then expanded to dense rows about 256 MB at a time, to bound memory | 1D input; CSC with unsorted indices |
 | `predict` options | `start_iteration`, `num_iteration`, `raw_score`, `pred_leaf`, `validate_features`, `num_threads` (default: all cores) | `pred_contrib`, other options |
 | Platform | Linux and Windows x86-64, Python 3.11+; fast path on AVX-512 CPUs, slower scalar path elsewhere | macOS |
 
 Continued training (`init_model`) on data that differs from the first run can give one
 feature splits of two kinds or missing-value modes, for example when the new data has NaN
-where the old had none. fastleaves refuses such models.
+where the old had none. fastleaves reads such a feature once for each kind of split.
 
-NaN, ±inf, ±0 and unseen categories behave as in LightGBM. `predict` releases the GIL.
+NaN, ±inf, ±0 and unseen categories behave as in LightGBM. So do values within ±1e-35, which
+LightGBM reads as 0 from dense and CSC inputs but not from CSR inputs (scipy formats other
+than CSC go through CSR), and duplicate entries of a sparse matrix: of two values at one place,
+LightGBM keeps the later in a CSR row and the first in a CSC column. `predict` releases the GIL.
 
 Not planned: training, SHAP, GPU, XGBoost/CatBoost models, single-row latency.
 Next: models with more thresholds.

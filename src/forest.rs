@@ -10,8 +10,10 @@
 //! thresholds), category positions at most 254, and the kernels test for `MISSING` only on
 //! numerical splits. A categorical split never has bit 255 set, so `NO_CAT` goes right.
 //!
-//! The columns the model splits on get slots 0, 1, ... in column order; columns it never
-//! splits on are not read. Bins are stored per block of at most `BLOCK` rows, slot by slot: the bin
+//! Each column the model splits on gets a slot for each binning rule its splits use (numerical
+//! with one missing-value mode, or categorical), slots 0, 1, ... in column order; a column with
+//! splits of two rules (from continued training) is binned twice. Columns it never splits on are
+//! not read. Bins are stored per block of at most `BLOCK` rows, slot by slot: the bin
 //! of slot `s` and row `r` is at `(s << bits) + r`, where `1 << bits` is the block's rows rounded up
 //! to a power of two, so a tree reads only the slots it splits on.
 //!
@@ -27,10 +29,11 @@
 use crate::Error;
 use crate::avx512::Avx512;
 use rayon::prelude::*;
-use std::collections::VecDeque;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
-pub const MAX_FEATURES: usize = 256; // columns used in splits
+pub const MAX_FEATURES: usize = 256; // slots: columns used in splits, once per binning rule
 pub const MAX_THRESHOLDS: usize = 254; // per feature
 pub const MAX_CATEGORIES: usize = 255; // per feature
 const INLINE_CATEGORIES: usize = 32; // more: the split's set is in `Forest::sets`
@@ -48,10 +51,12 @@ const NO_CAT: u8 = 255; // categorical splits
 pub(crate) const BLOCK: usize = 1 << BLOCK_BITS; // most rows per block
 pub(crate) const BLOCK_BITS: u32 = 12;
 const MIN_BLOCK: usize = 256; // fewest rows per block when rows are split among threads
-const ZERO: f64 = 1e-35f32 as f64; // LightGBM reads inputs within ±ZERO as 0
+/// LightGBM reads inputs within ±ZERO as 0 (`small_as_zero` below), except in its CSR path, and
+/// counts them as missing in missing type Zero.
+const ZERO: f64 = 1e-35f32 as f64;
 
 /// Which numerical values count as missing (LightGBM's `MissingType`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Missing {
     /// None: NaN is read as 0.
     None,
@@ -108,17 +113,52 @@ impl Drop for Node {
     }
 }
 
+/// How a slot bins its column: the rule of the splits that read it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Rule {
+    Num(Missing),
+    Cat,
+}
+
 #[derive(Clone)]
 enum Feature {
-    Unused,
     Num { thresholds: Vec<f64>, missing: Missing }, // thresholds sorted, unique
     Cat(Vec<u32>),                                  // categories in any split's set, sorted, unique
 }
 
+impl Feature {
+    /// The feature of the split `n` alone, or None for a leaf.
+    fn of(n: &Node) -> Option<Feature> {
+        match n {
+            Node::Leaf { .. } => None,
+            Node::Num { threshold, missing, .. } => {
+                Some(Feature::Num { thresholds: vec![*threshold], missing: *missing })
+            }
+            Node::Cat { cats, .. } => Some(Feature::Cat(cats.clone())),
+        }
+    }
+
+    fn rule(&self) -> Rule {
+        match self {
+            Feature::Num { missing, .. } => Rule::Num(*missing),
+            Feature::Cat(_) => Rule::Cat,
+        }
+    }
+
+    /// Adds the thresholds or categories of `other`, a feature of the same rule.
+    fn merge(&mut self, other: Feature) {
+        match (self, other) {
+            (Feature::Num { thresholds: a, .. }, Feature::Num { thresholds: b, .. }) => a.extend(b),
+            (Feature::Cat(a), Feature::Cat(b)) => a.extend(b),
+            _ => unreachable!("features of one rule are of one kind"),
+        }
+    }
+}
+
 pub struct Forest {
     n_features: usize,
-    columns: Vec<usize>, // the column of each slot
-    slots: Vec<Feature>, // the feature of each slot
+    keys: Vec<(usize, Rule)>, // the column and binning rule of each slot, sorted
+    slots: Vec<Feature>,      // the feature of each slot
     roots: Vec<usize>,
     nodes: Vec<u64>,
     leaves: Vec<f64>, // value of each leaf node, 0 for splits
@@ -127,33 +167,24 @@ pub struct Forest {
 
 impl Forest {
     pub fn new(n_features: usize, trees: &[Node]) -> Result<Self, Error> {
-        let mut features = vec![Feature::Unused; n_features];
+        let mut features: BTreeMap<(usize, Rule), Feature> = BTreeMap::new();
         let mut stack: Vec<&Node> = trees.iter().collect();
         while let Some(n) = stack.pop() {
-            let Some((f, l, r)) = n.split() else { continue };
-            let feature = features.get_mut(f).ok_or_else(|| {
-                Error::Invalid(format!("split on feature {f}, but the model has {n_features} features"))
-            })?;
-            match (&mut *feature, n) {
-                (Feature::Unused, Node::Num { threshold, missing, .. }) => {
-                    *feature = Feature::Num { thresholds: vec![*threshold], missing: *missing }
+            let (Some((f, l, r)), Some(feature)) = (n.split(), Feature::of(n)) else { continue };
+            if f >= n_features {
+                return Err(Error::Invalid(format!(
+                    "split on feature {f}, but the model has {n_features} features"
+                )));
+            }
+            match features.entry((f, feature.rule())) {
+                Entry::Vacant(e) => {
+                    e.insert(feature);
                 }
-                (Feature::Unused, Node::Cat { cats, .. }) => *feature = Feature::Cat(cats.clone()),
-                (Feature::Num { thresholds, missing: m }, Node::Num { threshold, missing, .. })
-                    if m == missing =>
-                {
-                    thresholds.push(*threshold)
-                }
-                (Feature::Cat(all), Node::Cat { cats, .. }) => all.extend(cats),
-                _ => {
-                    return Err(Error::unsupported(format!(
-                        "feature {f} has splits of different kinds or missing-value types"
-                    )));
-                }
+                Entry::Occupied(mut e) => e.get_mut().merge(feature),
             }
             stack.extend([l, r]);
         }
-        for (f, feature) in features.iter_mut().enumerate() {
+        for (&(f, _), feature) in features.iter_mut() {
             match feature {
                 Feature::Num { thresholds: t, .. } => {
                     t.sort_by(f64::total_cmp);
@@ -175,18 +206,18 @@ impl Forest {
                         )));
                     }
                 }
-                Feature::Unused => {}
             }
         }
-        let columns: Vec<usize> =
-            (0..n_features).filter(|&f| !matches!(features[f], Feature::Unused)).collect();
-        if columns.len() > MAX_FEATURES {
-            let n = columns.len();
-            return Err(Error::unsupported(format!("{n} features used in splits, at most {MAX_FEATURES}")));
+        if features.len() > MAX_FEATURES {
+            let n = features.len();
+            return Err(Error::unsupported(format!(
+                "{n} features used in splits (a feature with splits of two kinds or missing-value \
+                 types counts twice), at most {MAX_FEATURES}"
+            )));
         }
-        let slots = columns.iter().map(|&f| features[f].clone()).collect();
+        let (keys, slots) = features.into_iter().unzip();
         let mut forest =
-            Forest { n_features, columns, slots, roots: vec![], nodes: vec![], leaves: vec![], sets: vec![] };
+            Forest { n_features, keys, slots, roots: vec![], nodes: vec![], leaves: vec![], sets: vec![] };
         for tree in trees {
             forest.pack(tree)?;
         }
@@ -214,14 +245,14 @@ impl Forest {
                     self.leaves[i] = *value;
                     (LEAF, *index)
                 }
-                Node::Num { feature, threshold, default_left, .. } => {
-                    let s = self.columns.binary_search(feature).unwrap();
+                Node::Num { feature, threshold, missing, default_left, .. } => {
+                    let s = self.keys.binary_search(&(*feature, Rule::Num(*missing))).unwrap();
                     let Feature::Num { thresholds, .. } = &self.slots[s] else { unreachable!() };
                     let k = thresholds.partition_point(|t| t < threshold) as u32;
                     (s as u32 | if *default_left { DEFAULT_LEFT } else { 0 }, k)
                 }
                 Node::Cat { feature, cats, .. } => {
-                    let s = self.columns.binary_search(feature).unwrap();
+                    let s = self.keys.binary_search(&(*feature, Rule::Cat)).unwrap();
                     let Feature::Cat(all) = &self.slots[s] else { unreachable!() };
                     let positions = cats.iter().map(|c| all.binary_search(c).unwrap());
                     if all.len() <= INLINE_CATEGORIES {
@@ -255,23 +286,30 @@ impl Forest {
     /// Writes to `bins` the bins of the rows of `x` (at most `1 << bits`), slot by slot,
     /// `1 << bits` bytes per slot; 3 bytes of padding at the end, as SIMD reads 4 bytes. Bytes
     /// after a slot's rows keep what `bins` held: the kernels read only the rows of `x`.
-    fn bin_block(&self, x: &[f64], bits: u32, bins: &mut Vec<u8>) {
+    fn bin_block(&self, x: &[f64], small_as_zero: bool, bits: u32, bins: &mut Vec<u8>) {
         bins.resize((self.slots.len() << bits) + 3, 0);
         for (r, row) in x.chunks(self.n_features.max(1)).enumerate() {
-            for (s, (feature, &c)) in self.slots.iter().zip(&self.columns).enumerate() {
-                bins[(s << bits) + r] = bin(feature, row[c]);
+            for (s, (feature, &(c, _))) in self.slots.iter().zip(&self.keys).enumerate() {
+                bins[(s << bits) + r] = bin(feature, row[c], small_as_zero);
             }
         }
     }
 
     /// Raw scores of each row of the row-major matrix `x`, `width` per row: score `c` is the sum
     /// of the leaf values of the trees `t` in `trees` with `t % width == c`, added in tree order
-    /// as LightGBM does. Runs on rayon's current thread pool, or on the calling thread if `x` has
-    /// at most `BLOCK` rows.
-    pub fn predict_raw(&self, x: &[f64], out: &mut [f64], trees: Range<usize>, width: usize) {
+    /// as LightGBM does; values within ±`ZERO` read as 0 if `small_as_zero`. Runs on rayon's
+    /// current thread pool, or on the calling thread if `x` has at most `BLOCK` rows.
+    pub fn predict_raw(
+        &self,
+        x: &[f64],
+        small_as_zero: bool,
+        out: &mut [f64],
+        trees: Range<usize>,
+        width: usize,
+    ) {
         out.fill(0.0);
         let first = trees.start;
-        self.for_each_tree(x, out, width, trees, |block, k, root, leaf_of| {
+        self.for_each_tree(x, small_as_zero, out, width, trees, |block, k, root, leaf_of| {
             let (leaves, c) = (&self.leaves[root..], (first + k) % width);
             for (row, &l) in block.chunks_mut(width).zip(leaf_of) {
                 row[c] += leaves[l as usize];
@@ -282,12 +320,12 @@ impl Forest {
     /// LightGBM's index of the leaf each row of `x` reaches in each of `trees`: row-major,
     /// `trees.len()` per row. Runs on rayon's current thread pool, or on the calling thread if `x`
     /// has at most `BLOCK` rows.
-    pub fn predict_leaf(&self, x: &[f64], out: &mut [i32], trees: Range<usize>) {
+    pub fn predict_leaf(&self, x: &[f64], small_as_zero: bool, out: &mut [i32], trees: Range<usize>) {
         let width = trees.len();
         if width == 0 {
             return;
         }
-        self.for_each_tree(x, out, width, trees, |block, k, root, leaf_of| {
+        self.for_each_tree(x, small_as_zero, out, width, trees, |block, k, root, leaf_of| {
             for (row, &l) in block.chunks_mut(width).zip(leaf_of) {
                 row[k] = (self.nodes[root + l as usize] >> 32) as i32;
             }
@@ -300,6 +338,7 @@ impl Forest {
     fn for_each_tree<T: Send>(
         &self,
         x: &[f64],
+        small_as_zero: bool,
         out: &mut [T],
         width: usize,
         trees: Range<usize>,
@@ -318,7 +357,7 @@ impl Forest {
         // `bins` and `leaf_of` are reused from block to block, so each thread allocates them once
         let block = |(bins, leaf_of): &mut (Vec<u8>, Vec<u32>), (out, x): (&mut [T], &[f64])| {
             let n = out.len() / width;
-            self.bin_block(x, bits, bins);
+            self.bin_block(x, small_as_zero, bits, bins);
             leaf_of.resize(n, 0); // every row's leaf is written for each tree below
             for (k, &root) in self.roots[trees.clone()].iter().enumerate() {
                 let tree = &self.nodes[root..];
@@ -362,11 +401,10 @@ fn is_leaf(node: u64) -> bool {
     node as u32 & LEAF != 0
 }
 
-/// The bin of `v` for `feature`.
-fn bin(feature: &Feature, v: f64) -> u8 {
-    let v = if v.abs() <= ZERO { 0.0 } else { v };
+/// The bin of `v` for `feature`; `v` within ±`ZERO` reads as 0 if `small_as_zero`.
+fn bin(feature: &Feature, v: f64, small_as_zero: bool) -> u8 {
+    let v = if small_as_zero && v.abs() <= ZERO { 0.0 } else { v };
     match feature {
-        Feature::Unused => unreachable!(),
         // as LightGBM: truncate to int; NaN, negative and out of int range go right
         Feature::Cat(cats) if v > -1.0 && v < 2147483648.0 => {
             cats.binary_search(&(v as u32)).map_or(NO_CAT, |k| k as u8)
@@ -375,7 +413,7 @@ fn bin(feature: &Feature, v: f64) -> u8 {
         Feature::Num { thresholds, missing } => {
             let is_missing = match missing {
                 Missing::None => false,
-                Missing::Zero => v.is_nan() || v == 0.0,
+                Missing::Zero => v.is_nan() || v.abs() <= ZERO, // LightGBM's `IsZero`
                 Missing::NaN => v.is_nan(),
             };
             let v = if v.is_nan() { 0.0 } else { v };
@@ -489,7 +527,8 @@ mod tests {
         c
     };
 
-    /// A random tree that splits on the columns `used`.
+    /// A random tree that splits on the columns `used`. Some splits of a column are of another
+    /// kind than `kinds` gives it, if `used` is small enough for a slot per kind.
     fn tree(rng: &mut Rng, depth: u32, kinds: &[Kind], used: &[usize]) -> Node {
         if depth == 0 || rng.next(5) == 0 {
             return Node::Leaf { value: rng.value().clamp(-5.0, 5.0) / 3.0, index: rng.next(1000) as u32 };
@@ -497,7 +536,12 @@ mod tests {
         let feature = used[rng.next(used.len() as u64) as usize];
         let (left, right) =
             (Box::new(tree(rng, depth - 1, kinds, used)), Box::new(tree(rng, depth - 1, kinds, used)));
-        match kinds[feature] {
+        let kind = if used.len() <= MAX_FEATURES / 5 && rng.next(8) == 0 {
+            self::kinds(rng, 1)[0]
+        } else {
+            kinds[feature]
+        };
+        match kind {
             Kind::Cat { wide } => {
                 let cats = (0..MAX_CATEGORIES)
                     .filter(|&i| (wide || i % 8 == 6) && rng.next(2) == 0)
@@ -516,10 +560,10 @@ mod tests {
         }
     }
 
-    /// LightGBM's `Tree::Decision` on the raw value, after its predictor's rounding to zero.
-    /// Returns the leaf's value and index.
-    fn eval(n: &Node, x: &[f64]) -> (f64, u32) {
-        let value = |f: usize| if x[f].abs() <= ZERO { 0.0 } else { x[f] };
+    /// LightGBM's `Tree::Decision` on the raw value, after its predictor's rounding to zero if
+    /// `small_as_zero`. Returns the leaf's value and index.
+    fn eval(n: &Node, x: &[f64], small_as_zero: bool) -> (f64, u32) {
+        let value = |f: usize| if small_as_zero && x[f].abs() <= ZERO { 0.0 } else { x[f] };
         match n {
             Node::Leaf { value, index } => (*value, *index),
             Node::Num { feature, threshold, missing, default_left, left, right } => {
@@ -527,19 +571,20 @@ mod tests {
                 if v.is_nan() && *missing != Missing::NaN {
                     v = 0.0;
                 }
-                let go_left =
-                    if (*missing == Missing::Zero && v == 0.0) || (*missing == Missing::NaN && v.is_nan()) {
-                        *default_left
-                    } else {
-                        v <= *threshold
-                    };
-                eval(if go_left { left } else { right }, x)
+                let go_left = if (*missing == Missing::Zero && v.abs() <= ZERO)
+                    || (*missing == Missing::NaN && v.is_nan())
+                {
+                    *default_left
+                } else {
+                    v <= *threshold
+                };
+                eval(if go_left { left } else { right }, x, small_as_zero)
             }
             Node::Cat { feature, cats, left, right } => {
                 let v = value(*feature);
                 // static_cast<int> on x86: i32::MIN for NaN and out of range
                 let c = if v > -2147483649.0 && v < 2147483648.0 { v as i32 } else { i32::MIN };
-                eval(if c >= 0 && cats.contains(&(c as u32)) { left } else { right }, x)
+                eval(if c >= 0 && cats.contains(&(c as u32)) { left } else { right }, x, small_as_zero)
             }
         }
     }
@@ -561,6 +606,7 @@ mod tests {
             used.truncate(MAX_FEATURES);
             let trees: Vec<Node> = (0..30).map(|_| tree(&mut rng, 12, &kinds, &used)).collect();
             let forest = Forest::new(nf, &trees).unwrap();
+            let small = i % 2 == 0; // LightGBM's dense and CSC inputs; its CSR inputs keep small values
             // more than `BLOCK` rows: blocks of `MIN_BLOCK` to `BLOCK` rows, depending on the threads
             let pool = |threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
             let pools = [pool(1), pool(3), pool(40)];
@@ -570,19 +616,20 @@ mod tests {
                     // one score per row, and 3 (tree t adds to score t % 3) from trees 4..29
                     for (width, first, last) in [(1, 3, trees.len()), (3, 4, 29)] {
                         let mut out = vec![f64::NAN; n * width];
-                        pool.install(|| forest.predict_raw(&x, &mut out, first..last, width));
+                        pool.install(|| forest.predict_raw(&x, small, &mut out, first..last, width));
                         for (row, got) in x.chunks(nf).zip(out.chunks(width)) {
                             for (c, got) in got.iter().enumerate() {
                                 let mine = (first..last).filter(|t| t % width == c);
-                                let want = mine.fold(0.0, |s, t| s + eval(&trees[t], row).0);
+                                let want = mine.fold(0.0, |s, t| s + eval(&trees[t], row, small).0);
                                 assert_eq!(got.to_bits(), want.to_bits());
                             }
                         }
                     }
                     let mut leaf = vec![-1; n * 7];
-                    pool.install(|| forest.predict_leaf(&x, &mut leaf, 5..12));
+                    pool.install(|| forest.predict_leaf(&x, small, &mut leaf, 5..12));
                     for (row, got) in x.chunks(nf).zip(leaf.chunks(7)) {
-                        let want: Vec<i32> = trees[5..12].iter().map(|t| eval(t, row).1 as i32).collect();
+                        let want: Vec<i32> =
+                            trees[5..12].iter().map(|t| eval(t, row, small).1 as i32).collect();
                         assert_eq!(got, want);
                     }
                 }
@@ -593,7 +640,7 @@ mod tests {
                 let mut bins = vec![0xAB; 5]; // reused, as by `for_each_tree`: bytes of earlier strides stay
                 for bits in [BLOCK_BITS, fits + 1, fits] {
                     let bits = bits.min(BLOCK_BITS);
-                    forest.bin_block(&x[..rows * nf], bits, &mut bins);
+                    forest.bin_block(&x[..rows * nf], small, bits, &mut bins);
                     for &root in &forest.roots {
                         let tree = &forest.nodes[root..];
                         if is_leaf(tree[0]) {
@@ -640,8 +687,19 @@ mod tests {
         assert!(Forest::new(MAX_FEATURES + 1, &wide).is_err());
         assert!(Forest::new(MAX_FEATURES + 1, &wide[1..]).is_ok());
         assert!(Forest::new(2, &[num(2, 0.0, Missing::None)]).is_err());
-        assert!(Forest::new(2, &[num(0, 0.0, Missing::None), cat(0, vec![1])]).is_err());
-        assert!(Forest::new(2, &[num(0, 0.0, Missing::None), num(0, 1.0, Missing::NaN)]).is_err());
+        // splits of several rules on one feature (continued training): a slot per rule
+        let mixed = [
+            num(0, 0.0, Missing::None),
+            cat(0, vec![1]),
+            num(0, 1.0, Missing::NaN),
+            num(0, 2.0, Missing::Zero),
+        ];
+        assert_eq!(Forest::new(2, &mixed).unwrap().slots.len(), 4);
+        let mut wide = wide;
+        wide.pop();
+        assert!(Forest::new(MAX_FEATURES, &wide).is_ok());
+        wide.push(cat(0, vec![1])); // feature 0 takes a second slot
+        assert!(Forest::new(MAX_FEATURES, &wide).is_err());
         let cats: Vec<u32> = (0..=MAX_CATEGORIES as u32).map(|c| c * 1000).collect();
         assert!(Forest::new(2, &[cat(1, cats[1..].to_vec())]).is_ok());
         assert!(Forest::new(2, &[cat(1, cats[1..].to_vec()), cat(1, vec![0])]).is_err());
