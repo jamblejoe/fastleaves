@@ -11,7 +11,7 @@ from ._core import Model as _Model
 from ._core import sparse_rows as _sparse_rows
 from ._core import UnsupportedError
 
-# values per dense chunk of a sparse input (256 MB of float64)
+# values per dense chunk of a sparse input (256 MB of float64), to bound memory; not tuned
 _SPARSE_CHUNK = 1 << 25
 
 
