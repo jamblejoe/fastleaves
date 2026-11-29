@@ -264,14 +264,18 @@ impl Forest {
         }
     }
 
-    /// Raw score of each row of the row-major matrix `x`: the sum of the leaf values of
-    /// `trees`, added in tree order as LightGBM does. Runs on rayon's current thread pool, or on the
-    /// calling thread if `x` has at most `BLOCK` rows.
-    pub fn predict_raw(&self, x: &[f64], out: &mut [f64], trees: Range<usize>) {
+    /// Raw scores of each row of the row-major matrix `x`, `width` per row: score `c` is the sum
+    /// of the leaf values of the trees `t` in `trees` with `t % width == c`, added in tree order
+    /// as LightGBM does. Runs on rayon's current thread pool, or on the calling thread if `x` has
+    /// at most `BLOCK` rows.
+    pub fn predict_raw(&self, x: &[f64], out: &mut [f64], trees: Range<usize>, width: usize) {
         out.fill(0.0);
-        self.for_each_tree(x, out, 1, trees, |acc, _, root, leaf_of| {
-            let leaves = &self.leaves[root..];
-            acc.iter_mut().zip(leaf_of).for_each(|(a, &l)| *a += leaves[l as usize]);
+        let first = trees.start;
+        self.for_each_tree(x, out, width, trees, |block, k, root, leaf_of| {
+            let (leaves, c) = (&self.leaves[root..], (first + k) % width);
+            for (row, &l) in block.chunks_mut(width).zip(leaf_of) {
+                row[c] += leaves[l as usize];
+            }
         });
     }
 
@@ -563,11 +567,17 @@ mod tests {
             for n in [0, 1, 15, 16, 17, 100, BLOCK + 5, 3 * BLOCK + 1] {
                 let x: Vec<f64> = (0..n * nf).map(|_| rng.value()).collect();
                 for pool in &pools[..if n > BLOCK { 3 } else { 1 }] {
-                    let mut out = vec![f64::NAN; n];
-                    pool.install(|| forest.predict_raw(&x, &mut out, 3..trees.len()));
-                    for (row, &got) in x.chunks(nf).zip(&out) {
-                        let want = trees[3..].iter().fold(0.0, |s, t| s + eval(t, row).0);
-                        assert_eq!(got.to_bits(), want.to_bits());
+                    // one score per row, and 3 (tree t adds to score t % 3) from trees 4..29
+                    for (width, first, last) in [(1, 3, trees.len()), (3, 4, 29)] {
+                        let mut out = vec![f64::NAN; n * width];
+                        pool.install(|| forest.predict_raw(&x, &mut out, first..last, width));
+                        for (row, got) in x.chunks(nf).zip(out.chunks(width)) {
+                            for (c, got) in got.iter().enumerate() {
+                                let mine = (first..last).filter(|t| t % width == c);
+                                let want = mine.fold(0.0, |s, t| s + eval(&trees[t], row).0);
+                                assert_eq!(got.to_bits(), want.to_bits());
+                            }
+                        }
                     }
                     let mut leaf = vec![-1; n * 7];
                     pool.install(|| forest.predict_leaf(&x, &mut leaf, 5..12));

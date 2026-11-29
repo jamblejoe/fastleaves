@@ -13,12 +13,17 @@ use std::str::FromStr;
 pub enum Output {
     Identity,
     Exp,
-    /// `1 / (1 + exp(-sigmoid * score))`, for `binary` and `cross_entropy` (sigmoid 1).
+    /// `1 / (1 + exp(-sigmoid * score))` for each score, for `binary`, `multiclassova` and
+    /// `cross_entropy` (sigmoid 1).
     Sigmoid(f64),
+    /// The softmax of each row's class scores, for `multiclass`.
+    Softmax,
 }
 
 pub struct Model {
     pub forest: Forest,
+    /// Classes, and trees per iteration: tree `i * num_class + k` is class `k`'s in iteration `i`.
+    pub num_class: usize,
     pub feature_names: Vec<String>,
     /// The output transformation, or why it is not supported (then only raw scores are).
     pub output: Result<Output, Error>,
@@ -34,8 +39,12 @@ impl Model {
         if version != "v4" {
             return Err(Error::unsupported(format!("model version {version}, only v4 (LightGBM 4.x)")));
         }
-        if get("num_class")? != "1" || get("num_tree_per_iteration")? != "1" {
-            return Err(Error::unsupported("multiclass models"));
+        let num_class: usize = number(get("num_class")?)?;
+        if num_class == 0 {
+            return Err(invalid("num_class=0"));
+        }
+        if number::<usize>(get("num_tree_per_iteration")?)? != num_class {
+            return Err(Error::unsupported("num_tree_per_iteration other than num_class"));
         }
         if header.contains_key("average_output") {
             return Err(Error::unsupported("random forest mode (average_output)"));
@@ -54,27 +63,42 @@ impl Model {
                 trees.push(parse_tree(block)?);
             }
         }
-        Ok(Model { forest: Forest::new(n_features, &trees)?, feature_names, output })
+        Ok(Model { forest: Forest::new(n_features, &trees)?, num_class, feature_names, output })
     }
 
-    /// Predictions for the row-major matrix `x` from `trees`, or raw scores if `raw_score`.
-    /// Fails before any work if the output transformation is not supported and `raw_score` is false.
+    /// Predictions for the row-major matrix `x` from the trees of `iterations`, or raw scores if
+    /// `raw_score`: `num_class` per row. Fails before any work if the output transformation is not
+    /// supported and `raw_score` is false.
     pub fn predict(
         &self,
         x: &[f64],
         out: &mut [f64],
-        trees: Range<usize>,
+        iterations: Range<usize>,
         raw_score: bool,
     ) -> Result<(), Error> {
         let output = if raw_score { Output::Identity } else { self.output.clone()? };
-        self.forest.predict_raw(x, out, trees);
+        let k = self.num_class;
+        self.forest.predict_raw(x, out, iterations.start * k..iterations.end * k, k);
         match output {
             Output::Identity => {}
             Output::Exp => out.iter_mut().for_each(|v| *v = v.exp()),
             Output::Sigmoid(s) => out.iter_mut().for_each(|v| *v = 1.0 / (1.0 + (-s * *v).exp())),
+            Output::Softmax => out.chunks_mut(k).for_each(softmax),
         }
         Ok(())
     }
+}
+
+/// LightGBM's `Common::Softmax`, in place. (Its maximum differs from `f64::max` only for NaN,
+/// which makes every result NaN either way.)
+fn softmax(scores: &mut [f64]) {
+    let wmax = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut wsum = 0.0;
+    for v in scores.iter_mut() {
+        *v = (*v - wmax).exp();
+        wsum += *v;
+    }
+    scores.iter_mut().for_each(|v| *v /= wsum);
 }
 
 fn output(objective: &str) -> Result<Output, Error> {
@@ -84,7 +108,9 @@ fn output(objective: &str) -> Result<Output, Error> {
         "regression" | "regression_l1" | "huber" | "fair" | "quantile" | "mape" => Ok(Output::Identity),
         "poisson" | "gamma" | "tweedie" => Ok(Output::Exp),
         "cross_entropy" => Ok(Output::Sigmoid(1.0)),
-        "binary" => match words.find_map(|w| w.strip_prefix("sigmoid:")).map(lightgbm_atof) {
+        "multiclass" => Ok(Output::Softmax),
+        "binary" | "multiclassova" => match words.find_map(|w| w.strip_prefix("sigmoid:")).map(lightgbm_atof)
+        {
             Some(None) => Err(Error::unsupported(format!(
                 "output of a sigmoid with more than {MAX_FRACTION_DIGITS} digits after the decimal point"
             ))),
@@ -311,8 +337,8 @@ shrinkage=1";
     }
 
     fn predict(m: &Model, x: &[f64], raw_score: bool) -> Vec<f64> {
-        let mut out = vec![0.0; x.len() / 2];
-        m.predict(x, &mut out, 0..m.forest.n_trees(), raw_score).unwrap();
+        let mut out = vec![0.0; x.len() / 2 * m.num_class];
+        m.predict(x, &mut out, 0..m.forest.n_trees() / m.num_class, raw_score).unwrap();
         out
     }
 
@@ -328,6 +354,51 @@ shrinkage=1";
         let mut leaf = vec![-1; 4];
         m.forest.predict_leaf(&x, &mut leaf, 0..1);
         assert_eq!(leaf, [0, 1, 2, 0]); // LightGBM's leaf numbers, not the packed order
+    }
+
+    #[test]
+    fn multiclass_models() {
+        // 2 classes, 2 iterations: trees 0 and 2 are class 0's, trees 1 and 3 class 1's
+        let single = |t, v| {
+            format!(
+                "Tree={t}\nnum_leaves=1\nnum_cat=0\nsplit_feature=\nthreshold=\ndecision_type=\n\
+                     left_child=\nright_child=\nleaf_value={v}\nis_linear=0\nshrinkage=1"
+            )
+        };
+        let trees =
+            [single(0, "0.5"), TREE.to_string(), single(2, "-0.25"), TREE.replace("Tree=0", "Tree=3")];
+        let text = set(
+            &set(&model(&trees.each_ref().map(String::as_str)), "num_class", Some("2")),
+            "num_tree_per_iteration",
+            Some("2"),
+        );
+        let softmax = Model::parse(&set(&text, "objective", Some("multiclass num_class:2"))).unwrap();
+        assert_eq!((softmax.num_class, softmax.output.clone()), (2, Ok(Output::Softmax)));
+        let x = [0.2, 1.0, 0.7, 1.0]; // tree 1 (and 3): leaf values 1 and 3
+        assert_eq!(predict(&softmax, &x, true), [0.25, 2.0, 0.25, 6.0]);
+        let p = |a: f64, b: f64| [(a - b).exp() / ((a - b).exp() + 1.0), 1.0 / ((a - b).exp() + 1.0)];
+        assert_eq!(predict(&softmax, &x, false), [p(0.25, 2.0), p(0.25, 6.0)].concat());
+        // the second iteration only
+        let mut out = vec![0.0; 4];
+        softmax.predict(&x, &mut out, 1..2, true).unwrap();
+        assert_eq!(out, [-0.25, 1.0, -0.25, 3.0]);
+        let ova =
+            Model::parse(&set(&text, "objective", Some("multiclassova num_class:2 sigmoid:0.5"))).unwrap();
+        let s = |v: f64| 1.0 / (1.0 + (-0.5 * v).exp());
+        assert_eq!(predict(&ova, &x, false), [s(0.25), s(2.0), s(0.25), s(6.0)]);
+    }
+
+    #[test]
+    fn softmax_as_lightgbm() {
+        // the largest score is subtracted before exp, so large scores do not overflow
+        let mut v = [1000.0, 999.0, 1000.0];
+        softmax(&mut v);
+        let e = (-1f64).exp();
+        let sum = 1.0 + e + 1.0; // in LightGBM's order
+        assert_eq!(v, [1.0 / sum, e / sum, 1.0 / sum]);
+        let mut one = [-3.0];
+        softmax(&mut one);
+        assert_eq!(one, [1.0]);
     }
 
     #[test]
@@ -360,6 +431,9 @@ shrinkage=1";
             ("poisson", Some(Output::Exp)),
             ("tweedie tweedie_variance_power:1.3", Some(Output::Exp)),
             ("binary sigmoid:1", Some(Output::Sigmoid(1.0))),
+            ("multiclass num_class:3", Some(Output::Softmax)),
+            ("multiclassova num_class:3 sigmoid:1", Some(Output::Sigmoid(1.0))),
+            ("multiclassova num_class:3 sigmoid:2.3892", lightgbm_atof("2.3892").map(Output::Sigmoid)),
             ("binary sigmoid:0.5", Some(Output::Sigmoid(0.5))),
             ("binary sigmoid:0.1234567890123456789012", Some(Output::Sigmoid(0.12345678901234568))),
             ("binary sigmoid:0.12345678901234567890123", None),
@@ -398,7 +472,7 @@ shrinkage=1";
     fn refuses_unsupported_models() {
         let cases = [
             ("version 3", set(&model(&[TREE]), "version", Some("v3"))),
-            ("multiclass", set(&model(&[TREE]), "num_class", Some("3"))),
+            ("num_tree_per_iteration other than num_class", set(&model(&[TREE]), "num_class", Some("3"))),
             ("random forest", model(&[TREE]).replace("tree_sizes", "average_output\ntree_sizes")),
             ("linear tree", model(&[&set(TREE, "is_linear", Some("1"))])),
             (
@@ -417,6 +491,7 @@ shrinkage=1";
         let tree = |key, value| model(&[&set(TREE, key, value)]);
         let cases = [
             ("no max_feature_idx", set(&model(&[TREE]), "max_feature_idx", None)),
+            ("no classes", set(&model(&[TREE]), "num_class", Some("0"))),
             ("no leaf_value", tree("leaf_value", None)),
             ("too few leaf values", tree("leaf_value", Some("1 2"))),
             ("no leaves", tree("num_leaves", Some("0"))),
@@ -430,6 +505,10 @@ shrinkage=1";
             ("feature out of range", tree("split_feature", Some("0 7"))),
             ("binary without sigmoid", set(&model(&[TREE]), "objective", Some("binary"))),
             ("binary with sigmoid 0", set(&model(&[TREE]), "objective", Some("binary sigmoid:0"))),
+            (
+                "multiclassova without sigmoid",
+                set(&model(&[TREE]), "objective", Some("multiclassova num_class:1")),
+            ),
         ];
         for (what, text) in cases {
             assert!(matches!(Model::parse(&text), Err(Error::Invalid(_))), "{what}");

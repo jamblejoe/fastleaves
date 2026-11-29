@@ -27,8 +27,6 @@ PREDICT = {
 
 def why_unsupported(objective, training, options):
     """Why fastleaves must refuse a case (README scope table), or None if it must match."""
-    if objective == "multiclass":
-        return "multiclass"
     if training in ("linear trees", "random forest"):
         return training
     raw = options.get("raw_score") or options.get("pred_leaf")

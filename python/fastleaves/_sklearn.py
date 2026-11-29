@@ -48,7 +48,7 @@ class Estimator(Booster):
 
 
 class Classifier(Estimator):
-    """A binary `lightgbm.LGBMClassifier` for prediction, made by `from_sklearn`: `predict`
+    """A `lightgbm.LGBMClassifier` for prediction, made by `from_sklearn`: `predict`
     returns its class labels and `predict_proba` its class probabilities, as the model's do.
     `classes_` are its labels."""
 
@@ -88,7 +88,7 @@ class Classifier(Estimator):
         p = super().predict(
             X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib, validate_features, num_threads
         )
-        if raw_score or pred_leaf:
+        if raw_score or pred_leaf or len(self.classes_) > 2:
             return p
         return np.vstack((1.0 - p, p)).transpose()  # as LightGBM
 
