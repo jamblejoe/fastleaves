@@ -16,6 +16,14 @@ All notable changes to fastleaves. The format follows
 - Model files with `num_tree_per_iteration` other than `num_class` are refused (LightGBM
   does not write them).
 
+## [0.7.1] - 2026-11-29
+
+- Fixed: `regression_l1`, `fair`, `quantile` and `mape` models trained with `reg_sqrt=True`
+  predicted raw scores instead of LightGBM's squared outputs, without an error (since 0.1.0).
+  Their predictions, and those of `regression` with `reg_sqrt=True` (raw scores only before),
+  are now LightGBM's: `sign(x) * x * x` of the raw score. `raw_score=True` and
+  `pred_leaf=True` were not affected.
+
 ## [0.7.0] - 2026-11-28
 
 - Calls with more than 4,096 rows split them evenly among all threads, in blocks of 256 to

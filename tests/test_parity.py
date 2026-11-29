@@ -29,9 +29,6 @@ def why_unsupported(objective, training, options):
     """Why fastleaves must refuse a case (README scope table), or None if it must match."""
     if training in ("linear trees", "random forest"):
         return training
-    raw = options.get("raw_score") or options.get("pred_leaf")
-    if objective == "sqrt regression" and not raw:
-        return f"{objective} output (only raw_score=True or pred_leaf=True)"
     return None
 
 
