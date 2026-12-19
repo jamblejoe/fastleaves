@@ -61,7 +61,7 @@ Intel's emulator (see [tests/README.md](tests/README.md)).
 
 1. Move the `Unreleased` entries in `CHANGELOG.md` under the new version.
 2. Set the version in `Cargo.toml` (the only place it is written).
-3. Re-run LGBMBench on the release commit and update the README's performance table.
+3. Re-run LGBMBench on the release commit; the README shows its frontier plot.
 4. Push a tag `vX.Y.Z`.
 
 The release workflow (`.github/workflows/publish.yml`) builds one abi3 wheel for
