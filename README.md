@@ -1,6 +1,27 @@
 # fastleaves
 
-Fast batch prediction for LightGBM models on CPU, with results identical to LightGBM.
+LightGBM's own prediction is slow on large batches, and the faster engines either change the
+results or spend seconds to minutes compiling the model.
+
+fastleaves reads the LightGBM model file itself and runs the trees with AVX-512 (see
+[How it works](#how-it-works)): faster than LightGBM, with a setup about as fast, and with two
+guarantees:
+
+1. **Identical results.** Output equals LightGBM's (`numpy.array_equal`): that of
+   `lightgbm.Booster.predict`, and of `predict` and `predict_proba` for scikit-learn models,
+   for every supported model, input, option, thread count and CPU. Reference: LightGBM 4.x.
+2. **No silent fallback.** Unsupported models raise an error at load time; unsupported
+   inputs and options raise at call time. A model whose output is not supported (see Output
+   below) loads and predicts raw scores (`raw_score=True`); other predictions raise at call time.
+   LightGBM is not needed at runtime.
+
+![Prediction speed-up vs setup time, cold and warm start](https://raw.githubusercontent.com/jamblejoe/LGBMBench/main/results/ccr-intel-6-207-4cpu/tabarena-core/figures/pareto.png)
+
+From [LGBMBench](https://github.com/jamblejoe/LGBMBench), campaign `tabarena-core`
+([results](https://github.com/jamblejoe/LGBMBench/blob/main/results/ccr-intel-6-207-4cpu/tabarena-core/README.md)):
+preliminary, measured on a shared 4-vCPU cloud VM.
+
+## Install and use
 
 ```bash
 pip install fastleaves
@@ -40,17 +61,7 @@ fastleaves is built for thousands to millions of rows per call; small batches wo
 not optimized. Refusals (see the scope below) raise `fastleaves.UnsupportedError`, a
 `ValueError`; inputs that LightGBM rejects too raise LightGBM's `ValueError`.
 
-## Guarantees
-
-1. **Identical results.** Output equals LightGBM's (`numpy.array_equal`): that of
-   `lightgbm.Booster.predict`, and of `predict` and `predict_proba` for scikit-learn models,
-   for every supported model, input, option, thread count and CPU. Reference: LightGBM 4.x.
-2. **No silent fallback.** Unsupported models raise an error at load time; unsupported
-   inputs and options raise at call time. A model whose output is not supported (see Output
-   below) loads and predicts raw scores (`raw_score=True`); other predictions raise at call time.
-   LightGBM is not needed at runtime.
-
-## Scope
+### Scope
 
 | | Supported | Raises an error |
 |---|---|---|
@@ -74,23 +85,6 @@ LightGBM keeps the later in a CSR row and the first in a CSC column. `predict` r
 
 Not planned: training, SHAP, GPU, XGBoost/CatBoost models, single-row latency.
 Next: models with more thresholds.
-
-## Performance
-
-[LGBMBench](https://github.com/jamblejoe/LGBMBench) run of 2026-11-18
-([results/fremtpl2.json](https://github.com/jamblejoe/LGBMBench/blob/main/results/fremtpl2.json),
-LGBMBench 36b711d, a pre-release build of fastleaves): a 1,500-tree Poisson model with 9 features on a
-4-core AVX-512 Xeon. Median time per call:
-
-| Engine | Bit-exact | 1M rows, 1 thread | 1M rows, 4 threads | 10k rows, 4 threads | 1 row, 1 thread | Setup |
-|---|---|---:|---:|---:|---:|---:|
-| **fastleaves** | yes | **11.5 s** | **3.07 s** | 58.2 ms | 469 µs | 80 ms |
-| lignum | yes | 16.3 s | 4.19 s | 45.6 ms | 53 µs | 19.6 s |
-| lleaves | no (≤ 2e-14) | 18.3 s | 4.57 s | 63.8 ms | 91 µs | compile, cached |
-| lgbmjit | yes | 20.5 s | 5.23 s | 52.6 ms | 89 µs | 2.7 s |
-| onnxruntime | no (≤ 4e-7) | 70.7 s | 27.5 s | 312 ms | 164 µs | conversion, cached |
-| tl2cgen | yes | 140 s | 35.9 s | 380 ms | 258 µs | compile, cached |
-| LightGBM | — | 228 s | 56.7 s | 610 ms | 323 µs | 41 ms |
 
 ## How it works
 
