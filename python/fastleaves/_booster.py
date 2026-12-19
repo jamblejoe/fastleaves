@@ -2,7 +2,6 @@
 
 import json
 import sys
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -29,14 +28,6 @@ class Booster:
         self.pandas_categorical = _pandas_categorical(model_str)
         self.best_iteration = -1
 
-    @staticmethod
-    def from_lightgbm(booster):
-        """Deprecated: use `fastleaves.from_lightgbm`."""
-        warnings.warn(
-            "Booster.from_lightgbm is deprecated; use fastleaves.from_lightgbm", FutureWarning, stacklevel=2
-        )
-        return from_lightgbm(booster)
-
     def num_feature(self):
         return self._model.num_features
 
@@ -54,7 +45,9 @@ class Booster:
         raw_score=False,
         pred_leaf=False,
         pred_contrib=False,
+        data_has_header=False,
         validate_features=False,
+        *,
         num_threads=0,
         **kwargs,
     ):
@@ -63,9 +56,11 @@ class Booster:
         leaf indices, one column per tree.
 
         `data` is a 2D numpy array, list of lists, pandas DataFrame or scipy sparse matrix
-        (converted to dense rows a chunk at a time). `validate_features`
-        checks a DataFrame's column names against the model's. `num_threads` <= 0 uses all
-        cores. Other options of LightGBM (`pred_early_stop`, ...) raise `UnsupportedError`.
+        (converted to dense rows a chunk at a time). `data_has_header` has no effect, as in
+        LightGBM for these inputs (it is for files). `validate_features` checks a DataFrame's
+        column names against the model's. `num_threads` <= 0 uses all cores; it is keyword-only,
+        as LightGBM takes it in `**kwargs`. Other options of LightGBM (`pred_early_stop`, ...)
+        raise `UnsupportedError`.
         """
         if pred_contrib:
             raise UnsupportedError("not supported: pred_contrib=True")

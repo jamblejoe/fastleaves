@@ -55,7 +55,7 @@ impl Model {
         let n_features = number::<usize>(get("max_feature_idx")?)? + 1;
         let feature_names = get("feature_names")?.split(' ').map(String::from).collect();
         let objective = header.get("objective").copied().unwrap_or("none");
-        let output = output(objective);
+        let output = output(objective, num_class);
         if let Err(e @ Error::Invalid(_)) = &output {
             return Err(e.clone()); // LightGBM does not load such a model either
         }
@@ -115,27 +115,55 @@ fn softmax(scores: &mut [f64]) {
     scores.iter_mut().for_each(|v| *v /= wsum);
 }
 
-fn output(objective: &str) -> Result<Output, Error> {
+/// The output of `objective`, the model file's `objective=` line. Every word after the name must be
+/// one that LightGBM 4.x writes for that objective (a `key:` takes a value): another could change
+/// the output without fastleaves knowing it.
+fn output(objective: &str, num_class: usize) -> Result<Output, Error> {
     let mut words = objective.split(' ');
-    match words.next().unwrap_or("") {
-        // LightGBM writes `sqrt` after these names for `reg_sqrt`; huber and poisson to tweedie ignore it
-        "regression" | "regression_l1" | "fair" | "quantile" | "mape" if words.any(|w| w == "sqrt") => {
-            Ok(Output::SignedSquare)
+    let name = words.next().unwrap_or("");
+    let words: Vec<&str> = words.collect();
+    let value = |key| words.iter().find_map(|w| w.strip_prefix(key));
+    if name == "multiclass" || name == "multiclassova" {
+        match value("num_class:") {
+            None => return Err(invalid(format!("objective {objective:?} without num_class"))), // as LightGBM
+            // LightGBM computes the output with the objective's num_class, the trees with the header's
+            Some(n) if n.parse() != Ok(num_class) => {
+                return Err(Error::unsupported(format!(
+                    "objective {objective:?} in a model of {num_class} classes"
+                )));
+            }
+            Some(_) => {}
         }
-        "regression" | "regression_l1" | "huber" | "fair" | "quantile" | "mape" => Ok(Output::Identity),
-        "poisson" | "gamma" | "tweedie" => Ok(Output::Exp),
-        "cross_entropy" => Ok(Output::Logistic),
-        "multiclass" => Ok(Output::Softmax),
-        "binary" | "multiclassova" => match words.find_map(|w| w.strip_prefix("sigmoid:")).map(lightgbm_atof)
-        {
-            Some(None) => Err(Error::unsupported(format!(
-                "output of a sigmoid with more than {MAX_FRACTION_DIGITS} digits after the decimal point"
-            ))),
-            Some(Some(s)) if s > 0.0 => Ok(Output::Sigmoid(s)),
-            _ => Err(invalid(format!("objective {objective:?} without a positive sigmoid"))),
-        },
-        name => Err(Error::unsupported(format!("output of objective {name}"))),
     }
+    let sigmoid = || match value("sigmoid:").map(lightgbm_atof) {
+        Some(None) => Err(Error::unsupported(format!(
+            "output of a sigmoid with more than {MAX_FRACTION_DIGITS} digits after the decimal point"
+        ))),
+        Some(Some(s)) if s > 0.0 => Ok(Output::Sigmoid(s)),
+        _ => Err(invalid(format!("objective {objective:?} without a positive sigmoid"))),
+    };
+    let (output, known): (Output, &[&str]) = match name {
+        // `sqrt` is `reg_sqrt`; LightGBM does not write it for huber and poisson to tweedie
+        "regression" | "regression_l1" | "fair" | "quantile" | "mape" if words.contains(&"sqrt") => {
+            (Output::SignedSquare, &["sqrt"])
+        }
+        "regression" | "regression_l1" | "huber" | "fair" | "quantile" | "mape" => (Output::Identity, &[]),
+        "poisson" | "gamma" | "tweedie" => (Output::Exp, &[]),
+        "cross_entropy" => (Output::Logistic, &[]),
+        "multiclass" => (Output::Softmax, &["num_class:"]),
+        "binary" => (sigmoid()?, &["sigmoid:"]),
+        "multiclassova" => (sigmoid()?, &["num_class:", "sigmoid:"]),
+        name => return Err(Error::unsupported(format!("output of objective {name}"))),
+    };
+    fn key(word: &str) -> &str {
+        word.split_inclusive(':').next().unwrap_or("") // `sqrt`, or `sigmoid:` of `sigmoid:1`
+    }
+    for (i, w) in words.iter().enumerate() {
+        if !known.contains(&key(w)) || words[..i].iter().any(|v| key(v) == key(w)) {
+            return Err(Error::unsupported(format!("output of objective {objective:?}: unknown word {w:?}")));
+        }
+    }
+    Ok(output)
 }
 
 /// The most digits after the decimal point `lightgbm_atof` reads (LightGBM writes at most 9).
@@ -445,8 +473,10 @@ shrinkage=1";
             ("regression", Some(Output::Identity)),
             ("regression_l1", Some(Output::Identity)),
             ("quantile", Some(Output::Identity)),
+            ("huber", Some(Output::Identity)),
             ("poisson", Some(Output::Exp)),
-            ("tweedie tweedie_variance_power:1.3", Some(Output::Exp)),
+            ("gamma", Some(Output::Exp)),
+            ("tweedie", Some(Output::Exp)),
             ("binary sigmoid:1", Some(Output::Sigmoid(1.0))),
             ("multiclass num_class:3", Some(Output::Softmax)),
             ("multiclassova num_class:3 sigmoid:1", Some(Output::Sigmoid(1.0))),
@@ -457,17 +487,31 @@ shrinkage=1";
             ("cross_entropy", Some(Output::Logistic)),
             ("regression sqrt", Some(Output::SignedSquare)),
             ("regression_l1 sqrt", Some(Output::SignedSquare)),
-            ("fair fair_c:1 sqrt", Some(Output::SignedSquare)),
-            ("quantile alpha:0.8 sqrt", Some(Output::SignedSquare)),
+            ("fair sqrt", Some(Output::SignedSquare)),
+            ("quantile sqrt", Some(Output::SignedSquare)),
             ("mape sqrt", Some(Output::SignedSquare)),
-            ("huber sqrt", Some(Output::Identity)),
-            ("poisson sqrt", Some(Output::Exp)),
+            // words LightGBM 4.x does not write for the objective, also twice or in another class count
+            ("huber sqrt", None),
+            ("poisson sqrt", None),
+            ("tweedie tweedie_variance_power:1.3", None),
+            ("quantile alpha:0.8", None),
+            ("regression foo", None),
+            ("regression sqrt sqrt", None),
+            ("regression sqrt:1", None),
+            ("cross_entropy sigmoid:1", None),
+            ("binary sigmoid:1 sigmoid:2", None),
+            ("binary num_class:1 sigmoid:1", None),
+            ("multiclass num_class:3 sigmoid:1", None),
+            ("multiclass num_class:2", None),
+            ("multiclass num_class:4", None),
+            ("multiclassova num_class:2 sigmoid:1", None),
+            ("multiclassova num_class:3 sigmoid:1 sqrt", None),
             ("cross_entropy_lambda", None),
             ("lambdarank", None),
             ("none", None),
         ];
         for (objective, expected) in cases {
-            assert_eq!(output(objective).ok(), expected, "{objective}");
+            assert_eq!(output(objective, 3).ok(), expected, "{objective}");
         }
     }
 
@@ -559,6 +603,11 @@ shrinkage=1";
             (
                 "multiclassova without sigmoid",
                 set(&model(&[TREE]), "objective", Some("multiclassova num_class:1")),
+            ),
+            ("multiclass without num_class", set(&model(&[TREE]), "objective", Some("multiclass"))),
+            (
+                "multiclassova without num_class",
+                set(&model(&[TREE]), "objective", Some("multiclassova sigmoid:1")),
             ),
         ];
         for (what, text) in cases {

@@ -16,7 +16,18 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import fastleaves
-from models import DATASETS, chain_model, complete_model, continued_model, features, input_rows, thresholds_model, train
+from models import (
+    DATASETS,
+    OBJECTIVES,
+    chain_model,
+    complete_model,
+    continued_model,
+    features,
+    input_rows,
+    labels,
+    thresholds_model,
+    train,
+)
 from rows import assert_bit_identical, edge_rows, edge_values, split_categories, split_kinds, split_thresholds, splits
 
 MODEL = "poisson", "with NaN", "default"
@@ -470,6 +481,31 @@ def test_validate_features(data):
         assert_bit_identical(fastleaves.from_lightgbm(model).predict(df, validate_features=True), expected)
 
 
+# Positional arguments in LightGBM's order: data, start_iteration, num_iteration, raw_score,
+# pred_leaf, pred_contrib, data_has_header, validate_features. num_threads is keyword-only.
+POSITIONAL = [(1, 3, True), (0, None, False, True), (0, None, False, False, False, True),
+              (0, None, False, False, False, False, True), (0, None, False, False, False, True, True)]
+
+
+@pytest.mark.parametrize("data", ["same names", "other names"])
+def test_positional_arguments(data):
+    """LightGBM's order. `data_has_header` has no effect on a DataFrame, as in LightGBM (it is for
+    files), so the 7th argument does not validate features; the 8th does."""
+    model, df = named_model(), FEATURE_NAMES[data]
+    fast = fastleaves.from_lightgbm(model)
+    for args in POSITIONAL:
+        try:
+            expected = model.predict(df, *args)
+        except lightgbm.basic.LightGBMError as e:
+            with pytest.raises(ValueError, match=f"^{re.escape(str(e))}$"):
+                fast.predict(df, *args)
+        else:
+            assert_bit_identical(fast.predict(df, *args), expected)
+    for predict in [model.predict, fast.predict]:
+        with pytest.raises(TypeError):
+            predict(df, 0, None, False, False, False, False, False, 2)  # num_threads, keyword-only
+
+
 DATASET_MODELS = [("regression", d, "deep trees") for d in DATASETS]
 
 
@@ -494,6 +530,44 @@ def test_reg_sqrt(objective):
     x = np.vstack([rows(1000), edge_rows(model, x[0])])
     for options in [{}, {"raw_score": True}, {"start_iteration": 3, "num_iteration": 7}]:
         check(model, x, **options)
+
+
+# LightGBM parameters of the objectives, each tried with every objective. Of these, LightGBM writes
+# `reg_sqrt` (as `sqrt`), `sigmoid` and `num_class` to the model file's objective line.
+OBJECTIVE_SETTINGS = {
+    "default": {},
+    "reg_sqrt": {"reg_sqrt": True},
+    "alpha": {"alpha": 0.3},
+    "fair_c": {"fair_c": 2.5},
+    "tweedie_variance_power": {"tweedie_variance_power": 1.7},
+    "sigmoid": {"sigmoid": 0.37},
+    "is_unbalance": {"is_unbalance": True},
+    "scale_pos_weight": {"scale_pos_weight": 3.0},
+    "poisson_max_delta_step": {"poisson_max_delta_step": 1.1},
+    "2 classes": {"num_class": 2},
+    "5 classes": {"num_class": 5},
+}
+
+
+# num_class only with the multiclass objectives (the others refuse it)
+OBJECTIVE_CASES = [
+    (o, s) for o in OBJECTIVES for s in OBJECTIVE_SETTINGS if "classes" not in s or o.startswith("multiclass")
+]
+
+
+@pytest.mark.parametrize("objective,setting", OBJECTIVE_CASES, ids=[f"{o}-{s}" for o, s in OBJECTIVE_CASES])
+def test_objective_settings(objective, setting):
+    """Every supported objective with each parameter of the objectives loads and predicts as in
+    LightGBM: fastleaves knows every word LightGBM writes to the objective line."""
+    params, kind = OBJECTIVES[objective]
+    params = {"verbose": -1, "num_leaves": 7, **params, **OBJECTIVE_SETTINGS[setting]}
+    x = rows(1000)
+    y = labels(np.random.default_rng(5), x, kind, DATASETS["with NaN"])
+    if "num_class" in params:
+        y = np.random.default_rng(5).integers(0, params["num_class"], len(x))
+    model = lightgbm.train(params, lightgbm.Dataset(x, y), 10)
+    for options in [{}, {"raw_score": True}]:
+        check(model, rows(2000), **options)
 
 
 @PRED_LEAF

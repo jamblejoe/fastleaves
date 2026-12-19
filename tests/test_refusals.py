@@ -2,13 +2,16 @@
 when they are loaded, unsupported inputs and options when predict is called. (Unsupported
 objectives and training modes are also part of the matrix in test_parity.py.)"""
 
+import re
+from pathlib import Path
+
 import lightgbm
 import numpy as np
 import pytest
 import scipy.sparse
 
 import fastleaves
-from models import chain_model, thresholds_model, train
+from models import OBJECTIVES, chain_model, thresholds_model, train
 from rows import split_categories, split_thresholds
 
 UnsupportedError = fastleaves.UnsupportedError
@@ -84,8 +87,31 @@ def long_sigmoid_model(objective):
     return fastleaves.Booster(model_str=text)
 
 
+def objective_line(objective, line):
+    """A model of `objective` whose objective line LightGBM 4.x wrote is replaced by `line`, which
+    LightGBM loads. `{}` in `line` is the line LightGBM wrote."""
+    text = train(objective, "numeric", "default").model_to_string()
+    written = re.search("^objective=(.*)$", text, re.M).group(1)
+    text = text.replace(f"\nobjective={written}\n", f"\nobjective={line.format(written)}\n")
+    lightgbm.Booster(model_str=text)  # LightGBM loads it
+    return fastleaves.Booster(model_str=text)
+
+
 OUTPUTS = {
     "cross_entropy_lambda": lambda: fastleaves.from_lightgbm(cross_entropy_lambda_model()),
+    # words LightGBM 4.x does not write could change the output
+    **{
+        f"{objective}: unknown word on the objective line": lambda o=objective: objective_line(o, "{} foo")
+        for objective in OBJECTIVES
+    },
+    "regression: sqrt twice": lambda: objective_line("sqrt regression", "{} sqrt"),
+    "huber: sqrt, which LightGBM writes for other objectives only": lambda: objective_line("huber", "huber sqrt"),
+    "binary: num_class": lambda: objective_line("binary", "binary num_class:1 sigmoid:1"),
+    # LightGBM computes the output with the objective's num_class: other numbers than its own
+    "multiclass: num_class:2 in a model of 3 classes": lambda: objective_line("multiclass", "multiclass num_class:2"),
+    "multiclassova: num_class:4 in a model of 3 classes": lambda: objective_line(
+        "multiclassova", "multiclassova num_class:4 sigmoid:1"
+    ),
     "binary sigmoid with more than 22 digits after the decimal point": lambda: long_sigmoid_model("binary"),
     "multiclassova sigmoid with more than 22 digits after the decimal point": lambda: long_sigmoid_model("multiclassova"),
 }
@@ -98,6 +124,18 @@ def test_unsupported_output_needs_raw_score(objective):
     with pytest.raises(UnsupportedError):
         booster.predict(x)
     booster.predict(x, raw_score=True)
+
+
+@pytest.mark.parametrize("objective", ["multiclass", "multiclassova sigmoid:1"])
+def test_multiclass_objective_without_num_class(objective):
+    """LightGBM refuses such a model file, and so does fastleaves, with a ValueError."""
+    text = train(objective.split()[0], "numeric", "default").model_to_string()
+    text = re.sub("^objective=.*$", f"objective={objective}", text, flags=re.M)
+    with pytest.raises(lightgbm.basic.LightGBMError, match="num_class"):
+        lightgbm.Booster(model_str=text)
+    with pytest.raises(ValueError, match="without num_class") as error:
+        fastleaves.Booster(model_str=text)
+    assert type(error.value) is ValueError
 
 
 # options of LightGBM's predict that fastleaves does not support (num_threads under another name too)
@@ -130,6 +168,9 @@ BAD_INPUTS = {
     ),
     "sparse matrix with too few columns": (scipy.sparse.csr_matrix(np.ones((3, 5))), ValueError),
     "1D array": (np.zeros(6), ValueError),
+    # LightGBM reads CSV, TSV and LibSVM files
+    "file path": ("data.csv", UnsupportedError),
+    "pathlib.Path": (Path("data.csv"), UnsupportedError),
     "too few columns": (np.zeros((3, 5)), ValueError),
     "too many columns": (np.zeros((3, 7)), ValueError),
 }
@@ -141,3 +182,15 @@ def test_bad_input(data):
     x, error = BAD_INPUTS[data]
     with pytest.raises(error):
         booster.predict(x)
+
+
+@pytest.mark.parametrize("library", ["pyarrow", "polars"])
+def test_other_dataframe_libraries(library):
+    """LightGBM reads pyarrow tables and other DataFrame libraries; fastleaves only pandas. (Runs
+    where the library is installed: neither is a test dependency.)"""
+    lib = pytest.importorskip(library)
+    columns = {f"f{i}": [0.0, 1.0, 2.0] for i in range(6)}
+    data = lib.table(columns) if library == "pyarrow" else lib.DataFrame(columns)
+    model = train("regression", "numeric", "default")
+    with pytest.raises(UnsupportedError):
+        fastleaves.from_lightgbm(model).predict(data)
