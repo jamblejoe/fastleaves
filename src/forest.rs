@@ -29,7 +29,6 @@
 use crate::Error;
 use crate::avx512::Avx512;
 use rayon::prelude::*;
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
@@ -176,36 +175,28 @@ impl Forest {
                     "split on feature {f}, but the model has {n_features} features"
                 )));
             }
-            match features.entry((f, feature.rule())) {
-                Entry::Vacant(e) => {
-                    e.insert(feature);
-                }
-                Entry::Occupied(mut e) => e.get_mut().merge(feature),
+            let key = (f, feature.rule());
+            match features.get_mut(&key) {
+                Some(known) => known.merge(feature),
+                None => _ = features.insert(key, feature),
             }
             stack.extend([l, r]);
         }
         for (&(f, _), feature) in features.iter_mut() {
-            match feature {
+            let (n, max, what) = match feature {
                 Feature::Num { thresholds: t, .. } => {
                     t.sort_by(f64::total_cmp);
                     t.dedup();
-                    if t.len() > MAX_THRESHOLDS {
-                        let n = t.len();
-                        return Err(Error::unsupported(format!(
-                            "feature {f} has {n} thresholds, at most {MAX_THRESHOLDS}"
-                        )));
-                    }
+                    (t.len(), MAX_THRESHOLDS, "thresholds")
                 }
                 Feature::Cat(c) => {
                     c.sort_unstable();
                     c.dedup();
-                    if c.len() > MAX_CATEGORIES {
-                        let n = c.len();
-                        return Err(Error::unsupported(format!(
-                            "feature {f} has {n} categories in its splits, at most {MAX_CATEGORIES}"
-                        )));
-                    }
+                    (c.len(), MAX_CATEGORIES, "categories in its splits")
                 }
+            };
+            if n > max {
+                return Err(Error::unsupported(format!("feature {f} has {n} {what}, at most {max}")));
             }
         }
         if features.len() > MAX_FEATURES {

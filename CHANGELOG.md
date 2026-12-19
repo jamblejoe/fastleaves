@@ -25,6 +25,27 @@ All notable changes to fastleaves. The format follows
   to CSR. To bound memory, they are expanded to dense rows about 256 MB at a time. Values
   within ±1e-35 and duplicate entries read as in LightGBM. CSC matrices with unsorted indices
   are refused. scipy is not a dependency.
+- Fixed: a pandas DataFrame with columns that are neither numbers nor pandas categories (strings,
+  `object`, datetimes, timedeltas) was predicted on; LightGBM refuses it, and fastleaves now raises
+  LightGBM's error too.
+- Options of LightGBM's `predict` that fastleaves does not support (`pred_early_stop`,
+  `predict_disable_shape_check`, `n_jobs`, ...) raise `UnsupportedError`, as the scope table says,
+  instead of a `TypeError`.
+- `Booster.predict` takes `data_has_header`, between `pred_contrib` and `validate_features` as in
+  LightGBM. It has no effect, as in LightGBM for inputs other than files. Before, a 7th positional
+  argument set `validate_features`.
+- Changed: `num_threads` is keyword-only in `predict` (and `predict_proba`), as LightGBM takes it
+  in `**kwargs`. Calls that pass it positionally raise `TypeError`.
+- Changed: words on the model file's `objective=` line that LightGBM 4.x does not write for the
+  objective (LightGBM 4.0 to 4.7 write `sqrt` for `reg_sqrt`, `sigmoid:` and `num_class:`) make
+  predictions raise `UnsupportedError`; raw scores still work. Such a word could change the output
+  without fastleaves knowing it, as `sqrt` did before 0.7.1. So does a `num_class:` there other
+  than the model's, with which LightGBM computes other numbers. A `multiclass` or `multiclassova`
+  objective without `num_class:` fails to load with a `ValueError`, as in LightGBM.
+- The scope table lists refused inputs it did not name: file paths, pyarrow tables and
+  DataFrames of other libraries (they raised `UnsupportedError` before too).
+- Guarantee 2 says that a model with an unsupported output loads and predicts raw scores.
+- Removed: `Booster.from_lightgbm`, deprecated in 0.7.0. Use `fastleaves.from_lightgbm`.
 
 ## [0.7.1] - 2026-11-29
 

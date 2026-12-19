@@ -9,7 +9,7 @@ import pytest
 from sklearn.exceptions import NotFittedError
 
 import fastleaves
-from cases import assert_bit_identical
+from rows import assert_bit_identical
 
 
 def frame(n, seed):
@@ -108,11 +108,17 @@ def test_thread_counts(name, num_threads):
 
 @pytest.mark.parametrize("name", MODELS)
 def test_positional_arguments(name):
-    """The model's order: X, raw_score, start_iteration, num_iteration, pred_leaf."""
+    """The model's order: X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib,
+    validate_features. num_threads is keyword-only, as in LightGBM (`**kwargs`)."""
     model, rows = fitted(name)
     fast = fastleaves.from_sklearn(model)
-    for args in [(True,), (False, 2, 3), (False, 0, None, True)]:
+    for args in [(True,), (False, 2, 3), (False, 0, None, True), (False, 0, None, False, False, False)]:
         assert_identical(fast.predict(rows, *args), model.predict(rows, *args))
+    for method in ["predict", "predict_proba"]:
+        if hasattr(model, method):
+            for predict in [getattr(model, method), getattr(fast, method)]:
+                with pytest.raises(TypeError):
+                    predict(rows, False, 0, None, False, False, False, 2)  # num_threads, keyword-only
 
 
 def test_types():
@@ -142,16 +148,9 @@ def test_wrong_kind_of_model():
     assert type(fastleaves.from_lightgbm(regressor.booster_)) is fastleaves.Booster
 
 
-def test_deprecated_booster_from_lightgbm():
-    """`Booster.from_lightgbm`, the API up to 0.6.0, warns and returns what `from_lightgbm` returns."""
-    regressor, rows = fitted("regressor, early stopping")
-    for cls in [fastleaves.Booster, fastleaves.Classifier]:
-        with pytest.warns(FutureWarning, match="use fastleaves.from_lightgbm"):
-            copy = cls.from_lightgbm(regressor.booster_)
-        assert type(copy) is fastleaves.Booster and copy.best_iteration == regressor.best_iteration_
-        assert_bit_identical(copy.predict(rows), regressor.booster_.predict(rows))
-    with pytest.warns(FutureWarning), pytest.raises(TypeError, match="from_sklearn"):
-        fastleaves.Booster.from_lightgbm(regressor)
+def test_booster_from_lightgbm_is_removed():
+    """`Booster.from_lightgbm`, deprecated in 0.7.0, is removed: `fastleaves.from_lightgbm` copies."""
+    assert not hasattr(fastleaves.Booster, "from_lightgbm")
 
 
 def test_not_fitted():

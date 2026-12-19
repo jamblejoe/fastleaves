@@ -16,23 +16,19 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import fastleaves
-from cases import (
+from models import (
     DATASETS,
-    input_rows,
-    assert_bit_identical,
+    OBJECTIVES,
     chain_model,
     complete_model,
     continued_model,
-    edge_rows,
-    edge_values,
     features,
-    split_categories,
-    split_thresholds,
-    split_kinds,
-    splits,
+    input_rows,
+    labels,
     thresholds_model,
     train,
 )
+from rows import assert_bit_identical, edge_rows, edge_values, split_categories, split_kinds, split_thresholds, splits
 
 MODEL = "poisson", "with NaN", "default"
 PRED_LEAF = pytest.mark.parametrize("pred_leaf", [False, True], ids=["predictions", "pred_leaf"])
@@ -42,6 +38,14 @@ def check(model, data, **options):
     """fastleaves predicts on `data` exactly what LightGBM predicts."""
     expected = model.predict(data, **options)
     assert_bit_identical(fastleaves.from_lightgbm(model).predict(data, **options), expected)
+
+
+def check_error(model, data, **options):
+    """fastleaves raises on `data` the error LightGBM raises, with its message."""
+    with pytest.raises(Exception) as expected:
+        model.predict(data, **options)
+    with pytest.raises(type(expected.value), match=f"^{re.escape(str(expected.value))}$"):
+        fastleaves.from_lightgbm(model).predict(data, **options)
 
 
 def rows(n, dataset="with NaN"):
@@ -208,7 +212,27 @@ INPUT_FORMS = {
     "bool": lambda x: x > 0,
     "DataFrame": lambda x: pd.DataFrame(x),
     "DataFrame of float32 and int16": lambda x: pd.DataFrame(x).astype({0: np.float32, 4: np.int16}),
+    "DataFrame of nullable Float64 with NA": lambda x: pd.DataFrame(x).astype("Float64").mask(x > 1),
+    "DataFrame of nullable Int64 with NA": lambda x: pd.DataFrame(x * 10).round().astype("Int64").mask(x > 1),
+    "DataFrame of nullable boolean": lambda x: pd.DataFrame(x > 0).astype("boolean"),
 }
+
+
+BAD_DATAFRAMES = {
+    "no rows": lambda x: pd.DataFrame(x[:0]),
+    "object column of floats": lambda x: pd.DataFrame(x).astype({2: object}),
+    "column of strings": lambda x: pd.DataFrame(x).astype({2: str}),
+    "string column": lambda x: pd.DataFrame(x).astype({2: "string"}),
+    "datetime column": lambda x: pd.DataFrame(x).assign(**{"2": pd.Timestamp(0)}),
+    "timedelta column": lambda x: pd.DataFrame(x).astype({2: "timedelta64[ns]"}),
+}
+
+
+@pytest.mark.parametrize("form", BAD_DATAFRAMES)
+def test_dataframes_lightgbm_rejects(form):
+    """DataFrames that LightGBM refuses to read: no rows, or columns that are not numbers or
+    pandas categories."""
+    check_error(train(*MODEL), BAD_DATAFRAMES[form](rows(50, "numeric")))
 
 
 @pytest.mark.parametrize("form", INPUT_FORMS)
@@ -262,6 +286,9 @@ def test_model_file_and_string(tmp_path):
         assert booster.num_feature() == model.num_feature()
         assert booster.num_trees() == model.num_trees()
         assert booster.feature_name() == model.feature_name()
+    for arguments in [{}, {"model_file": tmp_path / "model.txt", "model_str": model.model_to_string()}]:
+        with pytest.raises(TypeError, match="exactly one of model_file and model_str"):
+            fastleaves.Booster(**arguments)
 
 
 def test_model_file_with_non_ascii_feature_names(tmp_path):
@@ -281,7 +308,8 @@ def test_isa_names_the_kernel():
         assert fastleaves.isa() == "scalar"
 
 
-def test_best_iteration_from_early_stopping():
+@functools.cache
+def early_stopped_model():
     x = rows(2000, "numeric")
     y = np.exp(x[:, 0])
     valid = lightgbm.Dataset(x[1000:], y[1000:])
@@ -291,9 +319,27 @@ def test_best_iteration_from_early_stopping():
         num_boost_round=200,
         valid_sets=[valid],
         callbacks=[lightgbm.early_stopping(3, verbose=False)],
+        keep_training_booster=True,  # keep the iterations after the best one
     )
-    assert 0 < model.best_iteration < 200
-    check(model, x)
+    assert 0 < model.best_iteration < model.num_trees() < 200
+    return model, x
+
+
+def test_best_iteration_from_early_stopping():
+    check(*early_stopped_model())
+
+
+@PRED_LEAF
+@pytest.mark.parametrize("num_iteration", [None, -1, 0, 1, 3, 1000])
+@pytest.mark.parametrize("start_iteration", [-1, 0, 2, "best", "last", "after the last"])
+def test_iteration_ranges(start_iteration, num_iteration, pred_leaf):
+    """`start_iteration` and `num_iteration` as LightGBM reads them: a negative start is 0,
+    `num_iteration` None is the best iteration if the start is 0 or less and all otherwise, 0 or
+    less is all, and ranges past the last iteration stop there."""
+    model, x = early_stopped_model()
+    n = model.num_trees()
+    start = {"best": model.best_iteration, "last": n - 1, "after the last": n + 5}.get(start_iteration, start_iteration)
+    check(model, x, start_iteration=start, num_iteration=num_iteration, pred_leaf=pred_leaf)
 
 
 @PRED_LEAF
@@ -374,17 +420,28 @@ def test_binary_sigmoid(sigmoid):
     assert_bit_identical(fastleaves.Booster(model_str=text).predict(x), expected)
 
 
+@functools.cache
+def pandas_categorical_model():
+    """A model trained on a DataFrame with a numerical column "a" and a categorical column "c"."""
+    rng = np.random.default_rng(3)
+    df = pd.DataFrame({"a": rng.normal(size=1000), "c": pd.Categorical(rng.choice(["x", "y", "z", "w"], 1000))})
+    return lightgbm.train({"verbose": -1, "min_data_per_group": 5}, lightgbm.Dataset(df, df["a"] + (df["c"] == "y")), 10)
+
+
 @PRED_LEAF
 def test_pandas_categorical_columns(pred_leaf):
     """Categories are matched by value, in the order seen in training, as LightGBM does."""
-    rng = np.random.default_rng(3)
-    df = pd.DataFrame({"a": rng.normal(size=1000), "c": pd.Categorical(rng.choice(["x", "y", "z", "w"], 1000))})
-    model = lightgbm.train({"verbose": -1, "min_data_per_group": 5}, lightgbm.Dataset(df, df["a"] + (df["c"] == "y")), 10)
+    model, rng = pandas_categorical_model(), np.random.default_rng(3)
     test = pd.DataFrame({
         "a": rng.normal(size=8),
         "c": pd.Categorical(["y", "x", "unseen", None, "w", "z", "y", "x"], categories=["y", "unseen", "x", "w", "z"]),
     })
     check(model, test, pred_leaf=pred_leaf)
+
+
+def test_pandas_categorical_columns_missing():
+    """A DataFrame without the categorical columns of the training data, as LightGBM refuses it."""
+    check_error(pandas_categorical_model(), pd.DataFrame({"a": [0.5, 1.0], "c": [1.0, 2.0]}))
 
 
 def named(columns):
@@ -424,6 +481,31 @@ def test_validate_features(data):
         assert_bit_identical(fastleaves.from_lightgbm(model).predict(df, validate_features=True), expected)
 
 
+# Positional arguments in LightGBM's order: data, start_iteration, num_iteration, raw_score,
+# pred_leaf, pred_contrib, data_has_header, validate_features. num_threads is keyword-only.
+POSITIONAL = [(1, 3, True), (0, None, False, True), (0, None, False, False, False, True),
+              (0, None, False, False, False, False, True), (0, None, False, False, False, True, True)]
+
+
+@pytest.mark.parametrize("data", ["same names", "other names"])
+def test_positional_arguments(data):
+    """LightGBM's order. `data_has_header` has no effect on a DataFrame, as in LightGBM (it is for
+    files), so the 7th argument does not validate features; the 8th does."""
+    model, df = named_model(), FEATURE_NAMES[data]
+    fast = fastleaves.from_lightgbm(model)
+    for args in POSITIONAL:
+        try:
+            expected = model.predict(df, *args)
+        except lightgbm.basic.LightGBMError as e:
+            with pytest.raises(ValueError, match=f"^{re.escape(str(e))}$"):
+                fast.predict(df, *args)
+        else:
+            assert_bit_identical(fast.predict(df, *args), expected)
+    for predict in [model.predict, fast.predict]:
+        with pytest.raises(TypeError):
+            predict(df, 0, None, False, False, False, False, False, 2)  # num_threads, keyword-only
+
+
 DATASET_MODELS = [("regression", d, "deep trees") for d in DATASETS]
 
 
@@ -448,6 +530,44 @@ def test_reg_sqrt(objective):
     x = np.vstack([rows(1000), edge_rows(model, x[0])])
     for options in [{}, {"raw_score": True}, {"start_iteration": 3, "num_iteration": 7}]:
         check(model, x, **options)
+
+
+# LightGBM parameters of the objectives, each tried with every objective. Of these, LightGBM writes
+# `reg_sqrt` (as `sqrt`), `sigmoid` and `num_class` to the model file's objective line.
+OBJECTIVE_SETTINGS = {
+    "default": {},
+    "reg_sqrt": {"reg_sqrt": True},
+    "alpha": {"alpha": 0.3},
+    "fair_c": {"fair_c": 2.5},
+    "tweedie_variance_power": {"tweedie_variance_power": 1.7},
+    "sigmoid": {"sigmoid": 0.37},
+    "is_unbalance": {"is_unbalance": True},
+    "scale_pos_weight": {"scale_pos_weight": 3.0},
+    "poisson_max_delta_step": {"poisson_max_delta_step": 1.1},
+    "2 classes": {"num_class": 2},
+    "5 classes": {"num_class": 5},
+}
+
+
+# num_class only with the multiclass objectives (the others refuse it)
+OBJECTIVE_CASES = [
+    (o, s) for o in OBJECTIVES for s in OBJECTIVE_SETTINGS if "classes" not in s or o.startswith("multiclass")
+]
+
+
+@pytest.mark.parametrize("objective,setting", OBJECTIVE_CASES, ids=[f"{o}-{s}" for o, s in OBJECTIVE_CASES])
+def test_objective_settings(objective, setting):
+    """Every supported objective with each parameter of the objectives loads and predicts as in
+    LightGBM: fastleaves knows every word LightGBM writes to the objective line."""
+    params, kind = OBJECTIVES[objective]
+    params = {"verbose": -1, "num_leaves": 7, **params, **OBJECTIVE_SETTINGS[setting]}
+    x = rows(1000)
+    y = labels(np.random.default_rng(5), x, kind, DATASETS["with NaN"])
+    if "num_class" in params:
+        y = np.random.default_rng(5).integers(0, params["num_class"], len(x))
+    model = lightgbm.train(params, lightgbm.Dataset(x, y), 10)
+    for options in [{}, {"raw_score": True}]:
+        check(model, rows(2000), **options)
 
 
 @PRED_LEAF

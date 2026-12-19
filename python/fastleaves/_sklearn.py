@@ -17,7 +17,7 @@ def from_sklearn(model):
 class Estimator(Booster):
     """A scikit-learn model of LightGBM (`LGBMRegressor`, ...) for prediction, made by
     `from_sklearn`. `predict` takes the model's arguments in its order and returns what its
-    `predict` returns."""
+    `predict` returns; `num_threads` is keyword-only, as LightGBM takes it in `**kwargs`."""
 
     def __init__(self, model):
         booster = model.booster_  # raises if the model is not fitted
@@ -33,7 +33,9 @@ class Estimator(Booster):
         pred_leaf=False,
         pred_contrib=False,
         validate_features=False,
+        *,
         num_threads=0,
+        **kwargs,
     ):
         return super().predict(
             X,
@@ -44,6 +46,7 @@ class Estimator(Booster):
             pred_contrib=pred_contrib,
             validate_features=validate_features,
             num_threads=num_threads,
+            **kwargs,
         )
 
 
@@ -65,10 +68,13 @@ class Classifier(Estimator):
         pred_leaf=False,
         pred_contrib=False,
         validate_features=False,
+        *,
         num_threads=0,
+        **kwargs,
     ):
         proba = self.predict_proba(
-            X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib, validate_features, num_threads
+            X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib, validate_features,
+            num_threads=num_threads, **kwargs,
         )
         if raw_score or pred_leaf:
             return proba
@@ -83,10 +89,13 @@ class Classifier(Estimator):
         pred_leaf=False,
         pred_contrib=False,
         validate_features=False,
+        *,
         num_threads=0,
+        **kwargs,
     ):
         p = super().predict(
-            X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib, validate_features, num_threads
+            X, raw_score, start_iteration, num_iteration, pred_leaf, pred_contrib, validate_features,
+            num_threads=num_threads, **kwargs,
         )
         if raw_score or pred_leaf or len(self.classes_) > 2:
             return p
