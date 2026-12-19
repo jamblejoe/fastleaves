@@ -16,23 +16,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import fastleaves
-from cases import (
-    DATASETS,
-    input_rows,
-    assert_bit_identical,
-    chain_model,
-    complete_model,
-    continued_model,
-    edge_rows,
-    edge_values,
-    features,
-    split_categories,
-    split_thresholds,
-    split_kinds,
-    splits,
-    thresholds_model,
-    train,
-)
+from models import DATASETS, chain_model, complete_model, continued_model, features, input_rows, thresholds_model, train
+from rows import assert_bit_identical, edge_rows, edge_values, split_categories, split_kinds, split_thresholds, splits
 
 MODEL = "poisson", "with NaN", "default"
 PRED_LEAF = pytest.mark.parametrize("pred_leaf", [False, True], ids=["predictions", "pred_leaf"])
