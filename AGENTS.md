@@ -12,8 +12,7 @@ file only adds what is specific to agents.
 
 ## Working style
 
-- The maintainer reviews the Python tests closely, the Rust less so. Keep Rust simple and
-  make every behavior change visible in a Python test.
+- Keep Rust simple and make every behavior change visible in a Python test.
 - Before declaring work done, run `pytest`, `FASTLEAVES_ISA=scalar pytest`,
   `cargo test --release` and `cargo fmt --check`, and report failures as they are.
 - The local CPU may lack AVX-512: say so when only the scalar path was tested.

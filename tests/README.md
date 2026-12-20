@@ -69,8 +69,6 @@ below and above it**, and every category in the model's splits with its neighbor
 whether a case must match or be refused. Combinations LightGBM cannot train are skipped
 with LightGBM's message.
 
-### Implemented now
-
 | Dimension | Values |
 |---|---|
 | Objective | regression, regression_l1, huber, fair, quantile, mape, poisson, gamma, tweedie, binary, cross_entropy, multiclass, multiclassova (3 classes), sqrt regression |
@@ -82,19 +80,6 @@ with LightGBM's message.
 and 200 × 10 = 2,000 random-model cases (the 8 predict options and 2 random iteration ranges).
 `validate_features` is tested in `test_inputs.py` (it only checks
 DataFrame column names).
-
-### Planned
-
-To be added to the matrix as features land or as more coverage is wanted.
-
-| Dimension | Planned values |
-|---|---|
-| Objective | lambdarank, rank_xendcg (need query groups); custom objective (no transformation) |
-| Model shape | more than 254 thresholds (16-bit bins); single-leaf trees in trained models (random model files have them) |
-| Training | monotone and interaction constraints; forced splits; path smoothing; `max_bin` 2 / 15 / 1023; categorical parameters (`max_cat_threshold`, `cat_smooth`, `max_cat_to_onehot`); `init_model` (continued training) in the matrix (`test_inputs.py` covers it); `refit` |
-| Predict options | `pred_early_stop`; `predict_disable_shape_check` |
-| Inputs | pyarrow and polars tables |
-| Environment | each LightGBM 4.x release; model files saved by older 4.x releases; CPUs without AVX-512 in CI |
 
 ## Random model files
 
